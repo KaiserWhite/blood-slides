@@ -36,9 +36,12 @@ fn turned_tiff() -> Vec<u8> {
     out
 }
 
-test "the image package gives an unknown file to Windows" {
-    let found = try image.inspect(tiny_tiff(), slides.picture.limits())
-    assert found is .Err(e) && e == .Unsupported
+// The `image` package can read TIFF, so the program must send TIFF and camera RAW files to Windows itself.
+test "a TIFF start goes to the Windows codecs" {
+    assert slides.picture.is_tiff(tiny_tiff())
+    assert slides.picture.is_tiff([0x4Du8, 0x4D, 0, 42])
+    assert !slides.picture.is_tiff([0x89u8, 0x50, 0x4E, 0x47])
+    assert !slides.picture.is_tiff([0x49u8, 0x49])
 }
 
 test "Windows reads the size and the pixels of a TIFF" {

@@ -1,7 +1,7 @@
-// File actions: delete, copy to a folder, move to a folder, and copy to the clipboard.
+// File actions: open, delete, copy to a folder, move to a folder, and copy to the clipboard.
 // This file belongs to the same namespace as src/main.blood, which has `State`, `Msg` and the main loop.
 // Related: win/files.c does the work with the Windows shell. src/panel.blood has the buttons.
-// tests/files_check.blood checks the actions in the real window.
+// tests/files_check.blood and tests/open_check.blood check the actions in the real window.
 //
 // A key or a button only stores a wish. The main loop fulfils it after the turn, because a Windows dialog
 // waits for the user.
@@ -9,27 +9,29 @@ namespace slides.main
 
 // ---------------------------------------------------------------- wishes
 
-// What the user wants to do with the open file. `Clip` puts the file on the clipboard.
+// What the user wants to do. `Clip` puts the open file on the clipboard. `Open` asks for another file.
 @derive(Copy, Eq, Show)
-pub enum Wish { Nothing, Delete, Copy, Move, Clip }
+pub enum Wish { Nothing, Delete, Copy, Move, Clip, Open }
 
 fn wish(w: Wish) -> Msg { Msg.File { wish: w } }
 
-// Bind the keys. `pkg/ui` gives the name `cmd` to the Ctrl key of Windows. 0x63 is the letter `c`.
-// win/drop.c stops the repeat of a held Delete key.
+// Bind the keys. `pkg/ui` gives the name `cmd` to the Ctrl key of Windows. 0x63 is the letter `c`,
+// and 0x6F is the letter `o`. win/drop.c stops the repeat of a held Delete key and of a held Ctrl+O.
 fn bind_file_keys(mut v: ui.View<Msg>) {
     v.key(.Delete, ui.Mods {}, wish(.Delete))
     v.key(ui.KeyIn.F { n: 7 }, ui.Mods {}, wish(.Copy))
     v.key(ui.KeyIn.F { n: 8 }, ui.Mods {}, wish(.Move))
     v.key(ui.KeyIn.Char { ch: 0x63 }, ui.Mods { cmd: true }, wish(.Clip))
+    v.key(ui.KeyIn.Char { ch: 0x6F }, ui.Mods { cmd: true }, wish(.Open))
 }
 
 // Store a wish for the open file. The program must never act on a file that the user did not see:
 // - After an arrow key in the same turn, the next file is not on the screen yet. The wish does not count.
 // - The first wish of a turn counts. So Copy and then Delete does not become Delete alone.
+// `Open` does nothing with the open file, so it also counts in an empty window.
 fn make_wish(mut s: State, w: Wish) {
-    if s.count == 0 || s.want != s.at || s.wish != .Nothing { return }
-    s.wish = w
+    let sees_file = s.count > 0 && s.want == s.at
+    if s.wish == .Nothing && (sees_file || w == .Open) { s.wish = w }
 }
 
 // ---------------------------------------------------------------- before and after
@@ -68,9 +70,20 @@ fn failure_text(w: Wish, code: i32) -> str {
         .Delete => "delete this file"
         .Copy => "copy this file"
         .Move => "move this file"
+        .Open => "show the file dialog"
         _ => "put this file on the clipboard"
     }
     "Blood-slides cannot $what. Windows error ${slides.native.code_text(code)}."
+}
+
+// Ask for a file and open it as a dropped file. After a cancel, nothing changes.
+fn open_chosen(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    let path = slides.folder.start_place(shelf.folder)
+    match slides.native.pick_file(slides.folder.patterns(), mut path) {
+        .Done => open_path(path, mut shelf, jobs, done, mut media, mut r, mut s)
+        .Failed { code } => slides.native.tell(failure_text(.Open, code))
+        .Unchanged => {}
+    }
 }
 
 // Do what the user wants with the open file. The main loop calls this after each turn, before it opens
@@ -79,6 +92,7 @@ fn serve_wish(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, do
     let w = s.wish
     if w == .Nothing { return }
     s.wish = .Nothing
+    if w == .Open { return open_chosen(mut shelf, jobs, done, mut media, mut r, mut s) }
     let path = slides.folder.path_at(shelf.folder, shelf.folder.at)
     let takes = w == .Delete || w == .Move
     let result = if w == .Copy || w == .Move { ask_goal(mut shelf, takes) } else { slides.native.Outcome.Done }

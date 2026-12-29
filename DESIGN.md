@@ -11,6 +11,8 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - Controls: hidden until the pointer moves. They fade out again.
 - Control colors: plate `rgb(16, 16, 19)` at 92%, edge and hover `rgb(39, 39, 42)`, pressed `rgb(64, 64, 67)`, icons `rgb(250, 250, 250)`. The red accent is `rgb(178, 24, 36)`.
 - Icons: lines on a grid of 24 x 24 units, 2 units wide, with round ends. `src/icons.blood` draws them.
+- Open button: a circle of 72 units in the middle of a window without a picture. Its color is the hover color of the controls, and its icon has 32 units. It stays visible. A message shows 20 units above it.
+- App icon: a glass slide with a drop of blood. `tools/make_icon.py` draws it.
 - The controls show no text and no tooltips. Each button has a name for screen readers.
 - Font: the Windows UI font. Numbers use tabular digits.
 
@@ -23,7 +25,7 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - Load only the visible thumbnails and 4 more on each side. Keep at most 64 thumbnails. `pkg/ui` allows 256 images.
 - Start the thread of the film strip when the strip shows for the first time.
 - Load library code and data only in library mode.
-- Do not draw text in the plain picture view. The first text costs about 49 MB.
+- Do not draw text in the plain picture view or in an empty window. The first text costs about 49 MB.
 
 ## Viewing rules
 - A picture opens fitted to the window. A small picture stays at 100% and does not grow.
@@ -41,10 +43,12 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - The window title shows the file name and the position: `img2.jpg (2 of 7)`.
 - The program does not play videos. The list skips them. A video that the user opens shows the message for an unsupported file.
 - A pointer movement shows the toolbar and the film strip. They hide after 2.5 seconds without movement. They stay while the pointer is on them and while the user drags the picture.
-- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen, copy, move, delete. An empty space of 12 units separates the delete button. A window that is too narrow for all buttons hides the last three.
+- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen, open, copy, move, delete. An empty space of 12 units separates the delete button. A window that is too narrow for all buttons hides the last three.
 - The film strip shows the files around the open file. A click opens a file. The wheel over the strip scrolls it and does not zoom. When another file opens, the strip moves to it.
 - `F` keeps the film strip visible. `F` again lets it hide. A folder with one file has no strip.
 - A dropped file replaces the current file, and its folder becomes the list. The view starts fitted again. With many files, the program opens the first one.
+- The open button and `Ctrl+O` show the file dialog of Windows. It starts at the folder of the open file. The chosen file opens as a dropped file does. A cancel changes nothing.
+- The open button does not show while a file still loads.
 - The Blood `image` package decodes a picture when it can. The Windows codecs decode the other kinds, such as HEIC and RAW.
 
 ## File action rules
@@ -52,7 +56,7 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - The Windows shell does the work and asks its own questions. The program never replaces or permanently deletes a file without a question from Windows.
 - After a delete or a move, the next file shows. After the last file, the first file shows. An empty list gives an empty window.
 - A cancel changes nothing. A failure changes nothing and shows a message.
-- An action applies only to the file on the screen. A held Delete key deletes one file only. The window ignores new actions while Windows asks a question.
+- An action applies only to the file on the screen. A held Delete key deletes one file only. The window ignores new actions while Windows asks a question. It ignores all keys and clicks while a dialog for a folder or a file is open.
 - The folder dialog starts at the last chosen folder until the program ends.
 - Load the code for these actions at the first use.
 
@@ -61,6 +65,8 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - Do not copy an opaque picture for this.
 
 ## Measured numbers
+Version 0.1.1 on Blood 0.0.26: 89 MB private bytes and 76 MB working set for the empty window, 122 MB private bytes for a 24 megapixel photo, 3.1 MB program file. The table shows version 0.1.0.
+
 Release build, 2026-12-29, 1280 x 800 window at 100% display scale. Middle value of 5 runs.
 Measure again with `node tools/measure.mjs --runs 5 --wait 2 empty <files>`.
 

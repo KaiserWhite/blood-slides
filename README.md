@@ -1,7 +1,7 @@
 # Blood-slides
 
 A small, fast viewer for pictures and GIFs on Windows. It does not play videos.
-Open one picture, then move through its folder with the arrow keys or the mouse.
+Open one picture, for example with the button in the empty window. Then move through its folder with the arrow keys or the mouse.
 
 ## Install
 1. Build the program: `npm run build`
@@ -23,6 +23,7 @@ Windows needs its own codecs for HEIC and RAW. The Microsoft Store has them: "HE
 ## Keys
 | Key | Action |
 |---|---|
+| `Ctrl+O` | Open a file |
 | Left, Right | Previous or next file |
 | Home, End | First or last file |
 | Mouse wheel | Zoom at the pointer |

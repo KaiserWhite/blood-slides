@@ -33,3 +33,13 @@ test "a narrow window has no file buttons" {
     s.stage = narrow
     assert same_place(box_of(s, "dock"), slides.controls.dock_box(narrow))
 }
+
+test "the open command also counts in an empty window" {
+    let empty = State {}
+    make_wish(mut empty, .Open)
+    assert empty.wish == .Open
+    // The first wish of a turn still counts.
+    let busy = State { count: 3, at: 1, want: 1, wish: .Delete }
+    make_wish(mut busy, .Open)
+    assert busy.wish == .Delete
+}

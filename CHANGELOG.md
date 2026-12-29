@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.1 (2026-12-29)
+Purpose: open a picture with the mouse when the window is empty, and give the program its own icon.
+
+### Added
+- Open button (`src/panel.blood`, `src/main.blood`). Purpose: load a picture without drag and drop. It shows in the middle of an empty window and below a message. The toolbar has it too. `Ctrl+O` does the same.
+- File dialog of Windows (`win/files.c`). It lists the picture types of `src/folder.blood`, or all files. It starts at the folder of the open file. The folder dialog uses the same code.
+- Icon (`assets/blood-slides.ico`). `tools/make_icon.py` draws it, and `package.blood` puts it in the program. The title bar, the taskbar and the installed file types show it.
+- `tests/open_check.blood` and `tools/open.py`. Purpose: check the button, the dialog and the icon in the real window. `npm test` does not run them.
+
+### Changed
+- The window ignores all keys and clicks while a file dialog or a folder dialog is open. Purpose: a second key press must not open a second dialog or close the program.
+
+### Decisions
+- `pkg/ui` loads the icon from the program file. So `win/` needs no code for the icon.
+- The project uses Blood 0.0.26, because the PC moved to it. `package.lock` has the new packages.
+- TIFF files and camera RAW files stay with the Windows codecs (`src/picture.blood`, `is_tiff`). The `image` package of 0.0.26 reads TIFF, but it gives a RAW file as a plain TIFF and does not turn it.
+
+### Measured on Blood 0.0.26
+- Empty window: 89 MB private bytes (87 MB before).
+- 24 megapixel photo: 122 MB private bytes.
+- Program file: 3.1 MB (2.9 MB before).
+- Turned JPEG, TIFF and DNG files show upright. Transparent and animated files have a difference of 0.
+
 ## 0.1.0 (2026-12-29)
 Purpose: use Blood-slides as the default picture viewer of Windows.
 
@@ -24,7 +47,7 @@ Purpose: use Blood-slides as the default picture viewer of Windows.
 
 ### Known limits
 - The RAW types except DNG were not tested with a camera file. Windows reports a codec for each type.
-- The program has no icon. Its files show the picture icon of Windows.
+- The program has no icon. Its files show the picture icon of Windows. Version 0.1.1 fixes this.
 
 ## 0.0.5 (in progress, 2026-12-28)
 Purpose: an animated WebP moves, as a GIF does.

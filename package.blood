@@ -1,7 +1,7 @@
 // The package file for Blood-slides. After you change `deps`, run: node tools/blood.mjs pkg lock
 Package {
     name: "slides"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "slides.main.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -12,7 +12,7 @@ Package {
     // The files tests/*_check.blood are programs, so they belong to the second batch.
     batches: [
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["tests/*_tests.blood"] }
-        Batch { name: "app", include: ["src/*.blood", "tests/window_check.blood", "tests/browse_check.blood", "tests/controls_check.blood", "tests/webp_check.blood", "tests/files_check.blood", "tests/mix_check.blood"] }
+        Batch { name: "app", include: ["src/*.blood", "tests/window_check.blood", "tests/browse_check.blood", "tests/controls_check.blood", "tests/webp_check.blood", "tests/files_check.blood", "tests/open_check.blood", "tests/mix_check.blood"] }
     ]
     // `/SUBSYSTEM:WINDOWS` makes a window program. Explorer then opens no console window.
     // win/native.h describes the C functions. src/native.blood calls them.
@@ -25,5 +25,6 @@ Package {
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
-    windows: Windows { product: "Blood-slides", description: "Blood-slides" }
+    // tools/make_icon.py draws the icon. `pkg/ui` shows the icon of the program in the title bar and the taskbar.
+    windows: Windows { icon: "assets/blood-slides.ico", product: "Blood-slides", description: "Blood-slides" }
 }

@@ -1,0 +1,179 @@
+// A check program for the open button, Ctrl+O and the file dialog. It opens the real window.
+// tools/open.py builds it, starts it and answers the dialogs. `npm test` does not run it, because it needs a screen:
+//   uvx python tools/open.py
+// The program prints "answer cancel" or "answer <path>" before it opens a dialog. tools/open.py reads this line.
+// It makes its own small pictures in the folder that you give. It does not change other files.
+namespace slides.open_check
+
+// ---------------------------------------------------------------- the program under test
+
+// The state of the program, and the number of wrong results. The folder `root` has the test files.
+struct Bench {
+    s: slides.main.State = slides.main.State {}
+    media: slides.main.Media = slides.main.Media {}
+    shelf: slides.main.Shelf = slides.main.Shelf {}
+    root: str
+    bad: u64 = 0
+}
+
+// The queues between the threads (see src/main.blood, `show`).
+struct Lines {
+    jobs: std.sync.Channel<slides.neighbors.Job>
+    done: std.sync.Channel<slides.neighbors.Photo>
+    orders: std.sync.Channel<slides.strip.Job>
+    thumbs: std.sync.Channel<slides.strip.Done>
+}
+
+// Run the main loop for `ms` milliseconds. A dialog makes this time longer.
+// The result is false when the program must close, for example after Escape.
+fn spin(ms: u64, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) -> bool needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let end = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < end {
+        slides.main.serve_wish(mut b.shelf, q.jobs, q.done, q.orders, q.thumbs, mut b.media, mut r, mut b.s)
+        slides.main.prepare(mut b.shelf, q.jobs, q.done, mut b.media, mut r, mut b.s)
+        slides.main.serve_strip(b.shelf.folder, q.orders, q.thumbs, mut r, mut b.s)
+        r.wake_now()
+        if !slides.main.turn(mut r, mut b.s) { return false }
+        std.sys.Clock.sleep(std.time.Duration { ns: 8_000_000 })
+    }
+    true
+}
+
+// ---------------------------------------------------------------- input
+
+fn say(text: str) needs { std.sys.Host } { std.sys.Stdio.eprintln(text) }
+
+// Click a place in the window. The first movement shows the toolbar, as with a real mouse.
+fn click(x: f32, y: f32, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) -> bool needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let alive = true
+    for (kind, left) in [(ui.engine.EV_MOVE, x - 1.0), (ui.engine.EV_MOVE, x), (ui.engine.EV_DOWN, x), (ui.engine.EV_UP, x)] {
+        let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(kind, 0, (left * 16.0).to_i32(), (y * 16.0).to_i32()) }
+        alive = alive && spin(60, mut b, q, mut r)
+    }
+    alive && spin(900, mut b, q, mut r)
+}
+
+// The three ways to open the dialog.
+@derive(Copy)
+enum Way { Middle, Toolbar, Key }
+
+// Open the dialog. tools/open.py gives the `answer`: "cancel" or the path of a file.
+fn ask(way: Way, answer: str, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) -> bool needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    say("answer $answer")
+    let dock = slides.controls.dock_box(b.s.stage)
+    let step = slides.controls.BUTTON + slides.controls.BUTTON_GAP
+    match way {
+        .Middle => click(b.s.stage.w / 2.0, b.s.stage.h / 2.0, mut b, q, mut r)
+        // The open button is number 8 from the left.
+        .Toolbar => click(dock.x + slides.controls.DOCK_PAD + slides.controls.BUTTON / 2.0 + 7.0 * step, dock.y + dock.h / 2.0, mut b, q, mut r)
+        .Key => {
+            // 0x6F is the letter `o`. The number 1 is the Ctrl key.
+            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(ui.engine.EV_KEY, 1, 0x6F, 0) }
+            spin(900, mut b, q, mut r)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- results
+
+fn judge(name: str, good: bool, mut b: Bench) needs { std.sys.Host } {
+    if !good { b.bad += 1 }
+    say("${if good { "ok  " } else { "BAD " }} $name: title '${b.s.title}', ${b.s.count} files, problem '${b.s.problem}'")
+}
+
+fn shoot(name: str, b: Bench, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { ui.WindowHost } {
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot("${b.root}\\$name.png") }
+}
+
+// Report whether this title and a picture are on the screen.
+fn shows(b: Bench, title: str) -> bool { b.s.title == title && !b.s.picture.is_none() && b.s.problem.is_empty() }
+
+// ---------------------------------------------------------------- steps
+
+// An empty window: the button, a cancel, and a chosen file.
+fn from_empty(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    judge("an empty window has the button", slides.main.wants_open_button(b.s) && b.s.count == 0, mut b)
+    shoot("empty", b, mut r)
+    let alive = ask(.Middle, "cancel", mut b, q, mut r)
+    judge("a cancel in an empty window", alive && b.s.count == 0 && b.s.title == "Blood-slides" && slides.main.wants_open_button(b.s), mut b)
+    alive = ask(.Key, "cancel", mut b, q, mut r)
+    judge("Ctrl+O and a cancel in an empty window", alive && b.s.count == 0, mut b)
+    let _ = ask(.Middle, "${b.root}\\one\\2.png", mut b, q, mut r)
+    judge("the button opens a file and its folder", shows(b, "2.png (2 of 3)"), mut b)
+    shoot("opened", b, mut r)
+}
+
+// A window with a picture: a cancel keeps the picture and its turn. Then a file of a different folder opens.
+fn from_picture(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(ui.engine.EV_TEXT, 0, 0, 0x72) }
+    let _ = spin(300, mut b, q, mut r)
+    let before = b.s.picture
+    let alive = ask(.Key, "cancel", mut b, q, mut r)
+    judge("Ctrl+O and a cancel change nothing", alive && shows(b, "2.png (2 of 3)") && b.s.turns == 1 && b.s.picture == before, mut b)
+    let _ = ask(.Key, "${b.root}\\two\\é 5.png", mut b, q, mut r)
+    judge("Ctrl+O opens a file of a different folder", shows(b, "é 5.png (1 of 1)") && b.s.turns == 0, mut b)
+}
+
+// A damaged file and an unsupported file: the message, and the button below it.
+fn from_problem(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let _ = ask(.Toolbar, "${b.root}\\bad\\damaged.png", mut b, q, mut r)
+    judge("the toolbar button opens a damaged file", !b.s.problem.is_empty() && slides.main.wants_open_button(b.s), mut b)
+    shoot("problem", b, mut r)
+    let _ = ask(.Middle, "${b.root}\\bad\\notes.txt", mut b, q, mut r)
+    judge("the button below a message opens another file", b.s.title == "notes.txt (2 of 2)" && slides.main.wants_open_button(b.s), mut b)
+    let _ = ask(.Middle, "${b.root}\\one\\1.png", mut b, q, mut r)
+    judge("a picture opens after a message", shows(b, "1.png (1 of 3)"), mut b)
+}
+
+// ---------------------------------------------------------------- start
+
+// Make the test files: three pictures, one picture in a different folder, and two files that the program cannot show.
+fn fill(root: str) needs { std.sys.Host } fails { std.sys.IoError, image.Error } {
+    for name in ["one", "two", "bad"] { std.sys.Fs.make_dir_all("$root\\$name")? }
+    let pixels: Vec<u8> = Vec.filled(300 * 200 * 4, 180u8)
+    let picture = image.png_encode(image.Image { w: 300, h: 200, pixels: move pixels })?
+    for name in ["one\\1.png", "one\\2.png", "one\\3.png", "two\\é 5.png"] { std.sys.Fs.write("$root\\$name", picture)? }
+    std.sys.Fs.write("$root\\bad\\damaged.png", picture.slice(0, 40))?
+    std.sys.Fs.write("$root\\bad\\notes.txt", [65, 66, 67])?
+}
+
+// Open an empty window, start the threads and run the steps.
+fn run(root: str) -> u64 needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    let b = Bench { root: root.clone() }
+    let filled: Option<()> = try fill(root)
+    if filled.is_none() { return 1 }
+    let r = ui.app.Runner.open<ui.app.Main, slides.main.Msg>()
+    defer r.close()
+    r.wake_now()
+    let _ = slides.main.turn(mut r, mut b.s)
+    slides.main.sync_stage(r, mut b.s)
+    let _ = slides.native.Win.drop_accept()
+    let q = Lines { jobs: std.sync.Channel.unbounded(), done: std.sync.Channel.unbounded(), orders: std.sync.Channel.unbounded(), thumbs: std.sync.Channel.unbounded() }
+    scope {
+        let helper = fork { slides.neighbors.work(q.jobs, q.done) }
+        let artist = fork { slides.strip.work(q.orders, q.thumbs) }
+        let _ = spin(600, mut b, q, mut r)
+        from_empty(mut b, q, mut r)
+        from_picture(mut b, q, mut r)
+        from_problem(mut b, q, mut r)
+        slides.neighbors.stop(q.jobs)
+        slides.strip.stop(q.orders)
+        helper.join_ok()
+        artist.join_ok()
+    }
+    q.jobs.release()
+    q.done.release()
+    q.orders.release()
+    q.thumbs.release()
+    b.bad
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, slides.native.Native } {
+        let args = std.os.args()
+        if args.is_empty() { return 2 }
+        let bad = run(args[0])
+        say("wrong results: $bad")
+        if bad == 0 { 0 } else { 1 }
+    }
+}

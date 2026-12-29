@@ -123,25 +123,43 @@ fn plate(corners: ui.CornerShape, radius: f32) -> ui.Style {
     }
 }
 
-// ---------------------------------------------------------------- toolbar
+// ---------------------------------------------------------------- buttons
 
-// Draw one button with an icon.
+// The look of a round button: its size, the size of its icon, and its color without and with the pointer on it.
+@derive(Copy)
+struct Face { side: f32, icon: f32, bg: ui.Color, hover: ui.Color }
+
+// Draw one round button with an icon.
 // `label` is the name for screen readers. The font size 0 keeps the name off the screen.
-fn tool(mut v: ui.View<Msg>, key: str, label: str, paint: fn(mut ui.canvas.Ctx, slides.icons.Pen) -> (), move msg: Msg) {
-    let side = slides.controls.BUTTON
-    let pen = slides.icons.pen(18.0, icon_color())
+fn icon_button(mut v: ui.View<Msg>, key: str, label: str, face: Face, paint: fn(mut ui.canvas.Ctx, slides.icons.Pen) -> (), move msg: Msg) {
+    let side = face.side
+    let pen = slides.icons.pen(face.icon, icon_color())
     v.stack(key, fixed(side, side)) { mut v =>
         let look = v.style(ui.Style {
             font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), radius: side / 2.0
-            bg: .Some(ui.Color.clear()), hover_bg: .Some(hover_color()), pressed_bg: .Some(pressed_color())
+            bg: .Some(face.bg), hover_bg: .Some(face.hover), pressed_bg: .Some(pressed_color())
             focus_for: v.scope_id().child("action"), pad: ui.Insets.all(0.0)
         })
         v.button_box("action", label, .Fill, .Fill, look, move msg)
         v.row("overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c => paint(mut c, pen) }
+            v.canvas_static("icon", ui.Size { w: face.icon, h: face.icon }) { mut c => paint(mut c, pen) }
         }
     }
+}
+
+// Draw the open button in the middle of a window without a picture. src/main.blood calls this.
+fn draw_open_button(mut v: ui.View<Msg>) {
+    let face = Face { side: slides.controls.OPEN, icon: slides.controls.OPEN_ICON, bg: hover_color(), hover: pressed_color() }
+    icon_button(mut v, "open", "Open a file", face, slides.icons.open, wish(.Open))
+}
+
+// ---------------------------------------------------------------- toolbar
+
+// Draw one button of the toolbar.
+fn tool(mut v: ui.View<Msg>, key: str, label: str, paint: fn(mut ui.canvas.Ctx, slides.icons.Pen) -> (), move msg: Msg) {
+    let face = Face { side: slides.controls.BUTTON, icon: 18.0, bg: ui.Color.clear(), hover: hover_color() }
+    icon_button(mut v, key, label, face, paint, move msg)
 }
 
 // Draw the toolbar.
@@ -157,6 +175,7 @@ fn draw_dock(s: State, mut v: ui.View<Msg>) {
         tool(mut v, "left", "Turn left", slides.icons.turn_left, Msg.Look { look: .Turn { count: 3 } })
         tool(mut v, "right", "Turn right", slides.icons.turn_right, Msg.Look { look: .Turn { count: 1 } })
         tool(mut v, "full", "Full screen", slides.icons.full, act(.Full))
+        tool(mut v, "open", "Open a file", slides.icons.open, wish(.Open))
         if slides.controls.shows_file_buttons(s.stage) { draw_file_tools(mut v) }
     }
     v.on_input { move e => block_press(e) }

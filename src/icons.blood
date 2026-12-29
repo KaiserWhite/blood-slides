@@ -81,6 +81,12 @@ fn folder(mut c: ui.canvas.Ctx, p: Pen) {
     path(mut c, p, [2.5, 20.0, 2.5, 4.0, 8.5, 4.0, 11.0, 7.0, 21.5, 7.0, 21.5, 20.0, 2.5, 20.0])
 }
 
+// An open folder: pick a file to show.
+pub fn open(mut c: ui.canvas.Ctx, p: Pen) {
+    path(mut c, p, [2.5, 20.0, 2.5, 4.0, 8.5, 4.0, 11.0, 7.0, 19.0, 7.0, 19.0, 10.5])
+    path(mut c, p, [2.5, 20.0, 6.0, 10.5, 22.0, 10.5, 18.5, 20.0, 2.5, 20.0])
+}
+
 // A folder with a plus sign: the folder gets one more file.
 pub fn copy_to(mut c: ui.canvas.Ctx, p: Pen) {
     folder(mut c, p)

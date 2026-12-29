@@ -118,11 +118,11 @@ $classes = Join-Path $RegistryRoot 'Classes'
 $command = '"{0}" "%1"' -f $exe
 
 # The ProgID tells Windows how to open a picture with this program.
-# The program has no icon yet, so the files show the picture icon of Windows.
+# The files show the icon of the program. The number 0 is the first icon in the program file.
 $progKey = Join-Path $classes $ProgId
 Set-Text $progKey '(default)' 'Picture'
 Set-Text $progKey 'FriendlyTypeName' 'Picture'
-Set-Text (Join-Path $progKey 'DefaultIcon') '(default)' "$env:SystemRoot\System32\imageres.dll,-72"
+Set-Text (Join-Path $progKey 'DefaultIcon') '(default)' "$exe,0"
 Set-Text (Join-Path $progKey 'shell\open\command') '(default)' $command
 
 # This key gives the program its name in "Open with".

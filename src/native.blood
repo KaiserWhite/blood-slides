@@ -19,7 +19,7 @@ pub extern service Win {
     fn file_delete(path: [u8]) -> i32 = "slides_file_delete";
     fn file_send(path: [u8], folder: [u8], take: u32) -> i32 = "slides_file_send";
     fn file_clip(path: [u8]) -> i32 = "slides_file_clip";
-    fn pick_folder(title: [u8], start: [u8], mut out: [u8], mut used: [u32]) -> i32 = "slides_pick_folder";
+    fn pick(title: [u8], types: [u8], start: [u8], mut out: [u8], mut used: [u32]) -> i32 = "slides_pick";
     fn tell(text: [u8]) = "slides_tell";
 }
 
@@ -121,17 +121,25 @@ pub fn send_file(path: str, folder: str, take: bool) -> Outcome needs { Win } {
 // Put a file on the clipboard.
 pub fn clip_file(path: str) -> Outcome needs { Win } { outcome_of(Win.file_clip(std.bytes.of_str(path))) }
 
-// Let the user pick a folder. The dialog starts at `folder`, and the choice replaces it.
-pub fn pick_folder(title: str, mut folder: str) -> Outcome needs { Win } {
+// Show the dialog of Windows. It starts at the folder `place`, and the choice replaces `place`.
+// The user picks a file when `types` has name patterns, and a folder when it is empty.
+fn pick(title: str, types: str, mut place: str) -> Outcome needs { Win } {
     let bytes: Vec<u8> = Vec.filled(32768, 0u8)
     let used: Vec<u32> = [0]
-    let result = outcome_of(Win.pick_folder(std.bytes.of_str(title), std.bytes.of_str(folder), mut bytes, mut used))
+    let result = outcome_of(Win.pick(std.bytes.of_str(title), std.bytes.of_str(types), std.bytes.of_str(place), mut bytes, mut used))
     if result != .Done { return result }
     let chosen = try std.text.from_utf8(bytes.slice(0, used[0].to_u64()))
     let .Ok(path) = move chosen else { return .Failed { code: -1 } }
-    folder = move path
+    place = move path
     .Done
 }
+
+// Let the user pick a folder. The dialog starts at `folder`, and the choice replaces it.
+pub fn pick_folder(title: str, mut folder: str) -> Outcome needs { Win } { pick(title, "", mut folder) }
+
+// Let the user pick a file. `place` is the start folder, and the path of the file replaces it.
+// `types` is a list of name patterns (see `patterns` in src/folder.blood). Windows gives the title.
+pub fn pick_file(types: str, mut place: str) -> Outcome needs { Win } { pick("", types, mut place) }
 
 // Show a message with an OK button. Windows draws the text, so `pkg/ui` does not load its text memory.
 pub fn tell(text: str) needs { Win } { Win.tell(std.bytes.of_str(text)) }

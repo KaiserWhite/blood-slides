@@ -47,10 +47,11 @@ fn read_start(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError
     start.into_vec()
 }
 
-// Read a picture file. When the `image` package does not know the kind, give the first bytes only:
-// the Windows codecs read the file themselves. So a very large file of another kind does not enter memory.
+// Read a picture file. When the Windows codecs read the kind, give the first bytes only: they read
+// the file themselves. So a very large file, for example a camera RAW file, does not enter memory.
 pub fn read_picture(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let start = read_start(path)?
+    if slides.picture.is_tiff(start) { return start }
     let probe = try image.inspect(start, slides.picture.limits())
     if probe is .Err(e) && e == .Unsupported { return start }
     std.sys.Fs.read(path)?
@@ -59,6 +60,7 @@ pub fn read_picture(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.I
 // Read the header of a picture. `bytes` comes from `read_picture`.
 // The `image` package does not know each kind of file. Windows can have a codec for the others.
 pub fn read_header(path: str, bytes: [u8]) -> Header needs { slides.native.Codec } fails { image.Error } {
+    if slides.picture.is_tiff(bytes) { return wic_header(path)? }
     let head = try { image.inspect(bytes, slides.picture.limits())? } catch {
         image.Error.Unsupported => return wic_header(path)?
         e => fail e

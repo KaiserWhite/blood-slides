@@ -47,9 +47,13 @@ int32_t slides_thumb(const uint8_t *path, size_t len, uint32_t w, uint32_t h, ui
 // Give the window of this thread (an HWND), or NULL. Only C code calls this function.
 void *slides_window(void);
 
-// Tell the window that the Windows shell works on a file. The window then ignores new file actions.
-// Only C code calls this function.
-void slides_set_busy(int32_t on);
+// Tell the window what Windows does for the program at this moment. Only C code calls this function.
+// SLIDES_SHELL: the shell works on a file. The window ignores new file actions and clicks.
+// SLIDES_DIALOG: a dialog asks for a folder or a file. The window ignores all keys and clicks.
+#define SLIDES_FREE 0
+#define SLIDES_SHELL 1
+#define SLIDES_DIALOG 2
+void slides_set_busy(int32_t state);
 
 // Make the window of this thread accept dropped files. Return 1 after a success.
 int32_t slides_drop_accept(void);
@@ -68,9 +72,10 @@ int32_t slides_file_delete(const uint8_t *path, size_t len);
 // Copy a file to a folder, or move it when `move` is not 0. Windows asks before it replaces a file.
 int32_t slides_file_send(const uint8_t *path, size_t len, const uint8_t *folder, size_t folder_len, uint32_t move);
 
-// Let the user pick a folder. The dialog opens at `start`, which can be empty.
-// Write the path to `out` as UTF-8, and its length to `used`.
-int32_t slides_pick_folder(const uint8_t *title, size_t title_len, const uint8_t *start, size_t start_len, uint8_t *out, size_t out_len, uint32_t *used, size_t used_len);
+// Let the user pick a folder or a file. The dialog opens at the folder `start`, which can be empty.
+// `types` is a list of name patterns, for example "*.jpg;*.png". With an empty list, the user picks a folder.
+// An empty `title` gives the title of Windows. Write the path to `out` as UTF-8, and its length to `used`.
+int32_t slides_pick(const uint8_t *title, size_t title_len, const uint8_t *types, size_t types_len, const uint8_t *start, size_t start_len, uint8_t *out, size_t out_len, uint32_t *used, size_t used_len);
 
 // Put a file on the clipboard, so File Explorer can paste it.
 int32_t slides_file_clip(const uint8_t *path, size_t len);

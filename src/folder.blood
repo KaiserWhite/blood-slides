@@ -20,6 +20,13 @@ pub fn is_picture(name: str) -> bool {
     false
 }
 
+// Give the name patterns of all pictures for the file dialog of Windows, for example "*.jpg;*.png".
+pub fn patterns() -> str {
+    let out = "*.${PICTURE_ENDINGS[0]}"
+    for i in 1..PICTURE_ENDINGS.len() { out = "$out;*.${PICTURE_ENDINGS[i]}" }
+    out
+}
+
 // ---------------------------------------------------------------- natural order
 
 // A name becomes a list of numbers, its "key". Two keys compare from left to right.
@@ -182,6 +189,12 @@ pub fn open_folder(path: str) -> Folder needs { std.sys.Fs } {
 // Give the full path of one file in the list.
 pub fn path_at(folder: Folder, at: u64) -> str {
     std.path.join_in(.Windows, folder.dir, folder.names[at])
+}
+
+// Give the folder where the file dialog starts. It is empty when no file was open, so Windows chooses.
+// A file name without a folder is in the working folder, which has the name ".".
+pub fn start_place(folder: Folder) -> str {
+    if folder.dir.is_empty() && !folder.names.is_empty() { "." } else { folder.dir.clone() }
 }
 
 // ---------------------------------------------------------------- steps

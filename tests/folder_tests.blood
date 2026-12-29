@@ -86,3 +86,14 @@ test "a folder on the disk gives files, but no folders" {
         assert open_folder(dir.join("no folder/x.jpg")?).names == ["x.jpg"]
     }
 }
+
+test "the file dialog gets a pattern for each picture type" {
+    let all = patterns()
+    assert all.starts_with("*.jpg;*.jpeg;") && all.ends_with(";*.mrw")
+}
+
+test "the file dialog starts at the folder of the open file" {
+    assert start_place(Folder {}) == ""
+    assert start_place(folder_of("a.png", [])) == "."
+    assert start_place(folder_of("C:\\photos\\a.png", [])) == "C:\\photos"
+}

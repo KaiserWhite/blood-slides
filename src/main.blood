@@ -2,7 +2,7 @@
 // Related: src/view.blood has the fit and zoom math. src/picture.blood decodes the file.
 // src/neighbors.blood decodes the next and the previous file on a second thread.
 // src/browse.blood has the arrow keys, the mouse drag and the view keys. It belongs to this namespace.
-// src/panel.blood has the toolbar and the film strip. src/actions.blood has delete, copy and move.
+// src/panel.blood has the toolbar and the film strip. src/actions.blood has open, delete, copy and move.
 // Both belong to this namespace too. src/mix.blood mixes transparent pixels with the stage color.
 // src/orient.blood turns pixels. src/native.blood calls Windows for HEIC, RAW, thumbnails, and drag and drop.
 //
@@ -15,7 +15,7 @@ namespace slides.main
 
 // Everything the user can do, and the frame timer.
 // src/browse.blood handles `Go` (another file), `Hold` (mouse drag) and `Look` (zoom keys and turns).
-// src/panel.blood handles `Act` (the controls). src/actions.blood handles `File` (delete, copy, move).
+// src/panel.blood handles `Act` (the controls). src/actions.blood handles `File` (open, delete, copy, move).
 @derive(Copy)
 pub enum Msg {
     Resized { info: ui.WindowInfo }
@@ -78,6 +78,9 @@ fn stage_color() -> ui.Color {
 }
 fn message_color() -> ui.Color { ui.Color.srgb(170, 170, 176, 1.0) }
 
+// The space between a message and the open button, in points.
+const MESSAGE_GAP: f32 = 20.0
+
 // Draw the picture at its frame. The layout has no "x, y" setting, so three boxes do the work:
 // the row centers down, the column centers across, and the slide box adds padding on one side.
 // The slide box is wider than the picture by twice the shift, so centering gives the exact place.
@@ -96,17 +99,30 @@ fn draw_picture(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-// Draw a short message in the middle of the window, for example when the file is damaged.
+// Report whether the window needs the open button: it is empty, or the file has a problem.
+// A file that is not decoded yet has no picture either. The button must not flash at that time.
+fn wants_open_button(s: State) -> bool { s.picture.is_none() && (s.count == 0 || !s.problem.is_empty()) }
+
+// Draw the open button in the middle of the window, with a short message above it when the file has a problem.
+// The parts above and below the button have equal heights, so the button is always at the same place.
+// An empty window draws no text, because the first text needs much memory (see DESIGN.md).
 fn draw_message(s: State, mut v: ui.View<Msg>) {
     let look = v.style(ui.Style { color: .Some(message_color()) })
-    v.col("across", ui.Box { align: .Center }) { mut v => v.text("problem", s.problem, look) }
+    v.col("across", ui.Box { h: .Fill, align: .Center, gap: MESSAGE_GAP }) { mut v =>
+        v.col("above", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+            if !s.problem.is_empty() { v.text("problem", s.problem, look) }
+        }
+        draw_open_button(mut v)
+        v.spacer("below", .Fill, .Fill)
+    }
 }
 
-// Draw the picture or a message on the stage.
+// Draw the picture, or the open button and a message, on the stage.
 fn draw_stage(s: State, mut v: ui.View<Msg>) {
     let look = v.style(ui.Style { bg: .Some(stage_color()), clip_children: true })
     v.row("stage", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
-        if !s.picture.is_none() { draw_picture(s, mut v) } else { draw_message(s, mut v) }
+        if !s.picture.is_none() { draw_picture(s, mut v) }
+        if wants_open_button(s) { draw_message(s, mut v) }
     }
 }
 
@@ -303,13 +319,19 @@ fn clear_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { u
     s.picture = ui.ImageId.none()
 }
 
-// Open a dropped file in place of the current file. Its folder becomes the new list.
-// win/drop.c receives the drop during `turn`, so the main loop calls this after each turn.
-fn open_dropped(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
-    let .Some(path) = slides.native.take_drop() else { return }
+// Open the file at `path` in place of the current file. Its folder becomes the new list.
+// A dropped file and the open button (src/actions.blood) use this.
+fn open_path(path: str, mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
     shelf.folder = slides.folder.open_folder(path)
     slides.strip.forget(mut s.desk.strip, s.stage.scale)
     open_listed(mut shelf, jobs, done, mut media, mut r, mut s)
+}
+
+// Open a dropped file.
+// win/drop.c receives the drop during `turn`, so the main loop calls this after each turn.
+fn open_dropped(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    let .Some(path) = slides.native.take_drop() else { return }
+    open_path(path, mut shelf, jobs, done, mut media, mut r, mut s)
 }
 
 // ---------------------------------------------------------------- main loop

@@ -16,8 +16,8 @@
 // The message function of `pkg/ui`, and the path of the last dropped file (NULL = none).
 static WNDPROC next_proc;
 static wchar_t *dropped;
-// True while the Windows shell works on a file (win/files.c).
-static BOOL busy;
+// What Windows does for the program at this moment. win/files.c sets one of the SLIDES_ values of win/native.h.
+static int32_t busy = SLIDES_FREE;
 
 // ---------------------------------------------------------------- receive a drop
 
@@ -35,17 +35,36 @@ static void keep_first(HDROP drop) {
 
 // ---------------------------------------------------------------- protect the files
 
+// The new keys and clicks. The end of a press is not in the list, because a drag must be able to end.
+static const UINT INPUTS[] = {
+    WM_KEYDOWN, WM_SYSKEYDOWN, WM_CHAR, WM_LBUTTONDOWN, WM_LBUTTONDBLCLK,
+    WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL, WM_MOUSEHWHEEL,
+};
+
+static BOOL is_input(UINT message) {
+    for (size_t i = 0; i < ARRAYSIZE(INPUTS); i++) {
+        if (INPUTS[i] == message) return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL is_open_key(WPARAM wp) { return wp == 'O' && GetKeyState(VK_CONTROL) < 0; }
+
+// A dialog needs time to appear. A second Ctrl+O from that time must not open a second dialog,
+// and Escape must not close the program. So the window ignores all input until the dialog closes.
 // Our window stays active while the Windows shell asks a question about a file. After the answer, the next
 // file can be on the screen. So a file action from that time must not count: the user did not see its file.
 // Bit 30 marks a repeat of a held key. A held Delete key must not delete one file after the other.
+// A held Ctrl+O must not open one dialog after the other.
 static BOOL is_blocked(UINT message, WPARAM wp, LPARAM lp) {
+    if (busy == SLIDES_DIALOG) return is_input(message);
     if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) return busy;
     if (message != WM_KEYDOWN) return FALSE;
-    if (wp == VK_DELETE) return busy || (lp & (1 << 30)) != 0;
+    if (wp == VK_DELETE || is_open_key(wp)) return busy || (lp & (1 << 30)) != 0;
     return busy && (wp == VK_F7 || wp == VK_F8);
 }
 
-void slides_set_busy(int32_t on) { busy = on != 0; }
+void slides_set_busy(int32_t state) { busy = state; }
 
 // Windows calls this function for each message. A drop message also ends the wait for input,
 // so the main loop continues and finds the path.

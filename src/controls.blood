@@ -30,16 +30,19 @@ pub const BUTTON: f32 = 36.0
 pub const BUTTON_GAP: f32 = 4.0
 pub const DOCK_PAD: f32 = 6.0
 pub const DOCK_H: f32 = 48.0
-// The toolbar has 7 buttons for the view, then 3 for the file: copy, move, delete.
+// The toolbar has 7 buttons for the view and the open button, then 3 for the file: copy, move, delete.
 // `APART` is an empty space before the delete button. It has a gap on both sides.
-const VIEW_BUTTONS: f32 = 7.0
+const FIRST_BUTTONS: f32 = 8.0
 const FILE_BUTTONS: f32 = 3.0
 pub const APART: f32 = 12.0
+// The round open button in the middle of a window without a picture, and its icon.
+pub const OPEN: f32 = 72.0
+pub const OPEN_ICON: f32 = 32.0
 
 // The width of the toolbar.
 fn dock_width(with_files: bool) -> f32 {
     let step = BUTTON + BUTTON_GAP
-    let short = VIEW_BUTTONS * step - BUTTON_GAP + 2.0 * DOCK_PAD
+    let short = FIRST_BUTTONS * step - BUTTON_GAP + 2.0 * DOCK_PAD
     if with_files { short + FILE_BUTTONS * step + APART + BUTTON_GAP } else { short }
 }
 

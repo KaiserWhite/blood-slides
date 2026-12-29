@@ -1,4 +1,4 @@
-// File actions: Recycle Bin, copy, move, clipboard, and the dialog that picks a folder.
+// File actions: Recycle Bin, copy, move, clipboard, and the dialog that picks a folder or a file.
 // The Windows shell does the work, as in File Explorer. It shows its own questions, progress and errors.
 // Related: win/native.h describes each function. src/native.blood calls them. src/actions.blood has the keys.
 //
@@ -50,9 +50,9 @@ static HRESULT new_operation(DWORD more, IFileOperation **op) {
 // Do the prepared action. S_FALSE means that the user stopped it or skipped the file.
 static HRESULT perform(IFileOperation *op) {
     BOOL stopped = FALSE;
-    slides_set_busy(1);
+    slides_set_busy(SLIDES_SHELL);
     HRESULT hr = IFileOperation_PerformOperations(op);
-    slides_set_busy(0);
+    slides_set_busy(SLIDES_FREE);
     IFileOperation_GetAnyOperationsAborted(op, &stopped);
     return stopped || is_cancel(hr) ? S_FALSE : hr;
 }
@@ -104,13 +104,24 @@ int32_t slides_file_send(const uint8_t *path, size_t len, const uint8_t *folder,
     return result;
 }
 
-// ---------------------------------------------------------------- pick a folder
+// ---------------------------------------------------------------- pick a folder or a file
 
-// Set up the dialog. `NOCHANGEDIR` keeps the working folder, because the open file can have a short path.
+// Choose what the dialog shows. Without `types` it shows folders only. With `types` it shows files:
+// the pictures, or all files. `NOCHANGEDIR` keeps the working folder, because the open file can have a short path.
+static HRESULT set_kind(IFileOpenDialog *dialog, const wchar_t *types) {
+    DWORD both = FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+    if (!types) return IFileOpenDialog_SetOptions(dialog, both | FOS_PICKFOLDERS);
+    COMDLG_FILTERSPEC list[] = {{L"Pictures", types}, {L"All files", L"*.*"}};
+    HRESULT hr = IFileOpenDialog_SetOptions(dialog, both | FOS_FILEMUSTEXIST);
+    if (SUCCEEDED(hr)) hr = IFileOpenDialog_SetFileTypes(dialog, ARRAYSIZE(list), list);
+    return hr;
+}
+
+// Set up the dialog. Without a title, Windows uses its own title in the language of the user.
 // A start folder that does not exist any more is not an error. Windows then chooses the start.
-static HRESULT prepare_dialog(IFileOpenDialog *dialog, const wchar_t *title, const wchar_t *start) {
+static HRESULT prepare_dialog(IFileOpenDialog *dialog, const wchar_t *title, const wchar_t *types, const wchar_t *start) {
     IShellItem *folder = NULL;
-    HRESULT hr = IFileOpenDialog_SetOptions(dialog, FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    HRESULT hr = set_kind(dialog, types);
     if (SUCCEEDED(hr) && title) hr = IFileOpenDialog_SetTitle(dialog, title);
     if (start && SUCCEEDED(SHCreateItemFromParsingName(start, NULL, &IID_IShellItem, (void **)&folder))) {
         IFileOpenDialog_SetFolder(dialog, folder);
@@ -119,12 +130,12 @@ static HRESULT prepare_dialog(IFileOpenDialog *dialog, const wchar_t *title, con
     return hr;
 }
 
-// Copy the path of the chosen folder to `out` as UTF-8, and its length to `used`.
+// Copy the path of the chosen folder or file to `out` as UTF-8, and its length to `used`.
 static HRESULT read_choice(IFileOpenDialog *dialog, uint8_t *out, size_t out_len, uint32_t *used) {
-    IShellItem *folder = NULL;
+    IShellItem *item = NULL;
     wchar_t *path = NULL;
-    HRESULT hr = IFileOpenDialog_GetResult(dialog, &folder);
-    if (SUCCEEDED(hr)) hr = IShellItem_GetDisplayName(folder, SIGDN_FILESYSPATH, &path);
+    HRESULT hr = IFileOpenDialog_GetResult(dialog, &item);
+    if (SUCCEEDED(hr)) hr = IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path);
     if (SUCCEEDED(hr)) {
         int room = out_len > INT_MAX ? INT_MAX : (int)out_len;
         int count = WideCharToMultiByte(CP_UTF8, 0, path, (int)wcslen(path), (char *)out, room, NULL, NULL);
@@ -132,20 +143,30 @@ static HRESULT read_choice(IFileOpenDialog *dialog, uint8_t *out, size_t out_len
         if (count == 0) hr = HRESULT_FROM_WIN32(GetLastError());
     }
     CoTaskMemFree(path);
-    if (folder) IShellItem_Release(folder);
+    if (item) IShellItem_Release(item);
     return hr;
 }
 
-int32_t slides_pick_folder(const uint8_t *title, size_t title_len, const uint8_t *start, size_t start_len, uint8_t *out, size_t out_len, uint32_t *used, size_t used_len) {
+// Show the dialog and wait for the user. The window ignores all keys and clicks during this time (win/drop.c).
+static HRESULT show_dialog(IFileOpenDialog *dialog) {
+    slides_set_busy(SLIDES_DIALOG);
+    HRESULT hr = IFileOpenDialog_Show(dialog, (HWND)slides_window());
+    slides_set_busy(SLIDES_FREE);
+    return hr;
+}
+
+int32_t slides_pick(const uint8_t *title, size_t title_len, const uint8_t *types, size_t types_len, const uint8_t *start, size_t start_len, uint8_t *out, size_t out_len, uint32_t *used, size_t used_len) {
     if (used_len < 1) return E_INVALIDARG;
     IFileOpenDialog *dialog = NULL;
-    wchar_t *name = slides_wide(title, title_len), *from = slides_wide(start, start_len);
+    wchar_t *name = slides_wide(title, title_len), *kinds = slides_wide(types, types_len);
+    wchar_t *from = slides_full_path(start, start_len);
     HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&dialog);
-    if (SUCCEEDED(hr)) hr = prepare_dialog(dialog, name, from);
-    if (SUCCEEDED(hr)) hr = IFileOpenDialog_Show(dialog, (HWND)slides_window());
+    if (SUCCEEDED(hr)) hr = prepare_dialog(dialog, name, kinds, from);
+    if (SUCCEEDED(hr)) hr = show_dialog(dialog);
     if (SUCCEEDED(hr)) hr = read_choice(dialog, out, out_len, used);
     if (dialog) IFileOpenDialog_Release(dialog);
     free(name);
+    free(kinds);
     free(from);
     if (is_cancel(hr)) return UNCHANGED;
     return FAILED(hr) ? hr : DONE;
