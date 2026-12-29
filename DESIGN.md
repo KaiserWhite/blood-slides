@@ -9,16 +9,18 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - Slides: a thumbnail looks like a glass slide, with a thin light edge and a label strip at one end.
 - Accent: one deep red, used for the selected item and the focus ring only.
 - Controls: hidden until the pointer moves. They fade out again.
+- Control colors: plate `rgb(16, 16, 19)` at 92%, edge and hover `rgb(39, 39, 42)`, pressed `rgb(64, 64, 67)`, icons `rgb(250, 250, 250)`. The red accent is `rgb(178, 24, 36)`.
+- Icons: lines on a grid of 24 x 24 units, 2 units wide, with round ends. `src/icons.blood` draws them.
+- The controls show no text and no tooltips. Each button has a name for screen readers.
 - Font: the Windows UI font. Numbers use tabular digits.
 
 ## Memory rules
 - Decode an image at the size the screen needs. Decode full size only for 100% zoom or export.
 - Keep the current image and its two neighbors. Release all others. Decode the neighbors at the size of the window.
-- Do not decode a video or a GIF in advance.
-- Draw only the visible thumbnails. Keep at most 200 textures. `pkg/ui` allows 256.
-- A video keeps only the frames it is showing. Its frames have the size that the screen needs.
-- Send video frames to an external slot (`Window.upload_external`). `Window.replace_image` also keeps a second copy in memory.
-- Load Media Foundation only for a video. Keep it loaded after that, because a new start takes 0.2 seconds.
+- Do not decode a GIF in advance.
+- Read the first 64 bytes of a file first. Read all of it only when the `image` package knows the kind.
+- Load only the visible thumbnails and 4 more on each side. Keep at most 64 thumbnails. `pkg/ui` allows 256 images.
+- Start the thread of the film strip when the strip shows for the first time.
 - Load library code and data only in library mode.
 - Do not draw text in the plain picture view. The first text costs about 49 MB.
 
@@ -35,7 +37,11 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - A double click changes between fit and 100% at the pointer. `0` fits. `1` shows 100% at the center of the window.
 - Each file shows upright. `R` turns the view right and `Shift+R` turns it left. A turn fits the picture again. The next file starts without a turn.
 - The window title shows the file name and the position: `img2.jpg (2 of 7)`.
-- A video starts at once, with sound. Space pauses it. It stops at its last frame, and Space then starts it again.
+- The program does not play videos. The list skips them. A video that the user opens shows the message for an unsupported file.
+- A pointer movement shows the toolbar and the film strip. They hide after 2.5 seconds without movement. They stay while the pointer is on them and while the user drags the picture.
+- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen.
+- The film strip shows the files around the open file. A click opens a file. The wheel over the strip scrolls it and does not zoom. When another file opens, the strip moves to it.
+- `F` keeps the film strip visible. `F` again lets it hide. A folder with one file has no strip.
 - A dropped file replaces the current file, and its folder becomes the list. The view starts fitted again. With many files, the program opens the first one.
 - The Blood `image` package decodes a picture when it can. The Windows codecs decode the other kinds, such as HEIC and RAW.
 
@@ -45,20 +51,27 @@ Measure again with `node tools/measure.mjs --runs 5 --wait 2 empty <files>`.
 
 | Case | Private bytes | Working set | Window open | First picture |
 |---|---|---|---|---|
-| Empty window | 87 MB | 73 MB | 164 ms | - |
-| 24 MP JPEG, 1 MB file | 118 MB | 105 MB | 162 ms | 248 ms |
+| Empty window | 87 MB | 74 MB | 176 ms | - |
+| 24 MP JPEG, 1 MB file | 120 MB | 106 MB | 167 ms | 266 ms |
 | 24 MP JPEG, 10 MB file | 123 MB | 102 MB | 164 ms | 394 ms |
 | Animated GIF, 320 x 240 | 98 MB | 90 MB | 157 ms | 162 ms |
-| HEIC, 1280 x 854 | 115 MB | 99 MB | 244 ms | 323 ms |
-| Video, 1280 x 720 H.264 with sound | 217 MB | 204 MB | 188 ms | 198 ms |
-| Text message (3 runs) | 135 MB | 106 MB | 170 ms | - |
+| HEIC, 1280 x 854 | 115 MB | 103 MB | 255 ms | 338 ms |
+| Text message for an unsupported file | 144 MB | 113 MB | 187 ms | - |
 
 The memory includes the two neighbors in the folder of the file.
 The time starts before Windows creates the process. It ends when the program gives the frame to Windows.
 
-Video memory does not grow: it is 208 MB after 2 seconds and 207 MB after 7 seconds.
-Playback uses 14% to 35% of one processor core. A paused video uses 0%.
-About 120 MB of the video number is above the empty window. The decoder of Windows runs without the graphics card here.
+### Controls
+Folder with 300 photos and one GIF. Measure again with `node tools/controls.mjs memory <file>` and `node tools/controls.mjs rest <file>`.
+
+| Case | Private bytes |
+|---|---|
+| Controls never shown | 134.7 MB |
+| Controls shown | 136.9 MB |
+| Film strip scrolled through all files, 64 thumbnails | 138.7 MB |
+| The same scroll 3 more times | 139.1 MB |
+
+A still picture with hidden controls uses 16 ms of processor time in 20 seconds. The window wakes about every 2 seconds. `pkg/ui` sets this limit.
 
 ### Steps through a folder
 Measure again with `node tools/browse.mjs steps <file> <count>`. The time starts at the Right key. It ends when the program gives the new picture to Windows.
@@ -68,13 +81,11 @@ Measure again with `node tools/browse.mjs steps <file> <count>`. The time starts
 | 24 MP JPEG, 10 MB file, decoded in advance | 8 ms | 235 ms without the second thread |
 | The same photo with an EXIF turn | 14 ms | |
 | The same photo, 0.07 seconds after the last step | 166 ms | the step waits for the running decode |
-| Video, 1280 x 720 | 60 ms | the first video takes 0.2 seconds |
 
 | Folder | Private bytes at the start | After 200 steps |
 |---|---|---|
 | Five 24 MP JPEG files | 124.3 MB | 124.4 MB |
-| Two videos | 208.4 MB | 211.3 MB |
-| Seven files of all kinds, at the same photo | 133.6 MB | 169.2 MB. It was 176.4 MB after 637 steps. |
+| 300 photos and one GIF | 133.6 MB | 135.6 MB. It was also 135.6 MB after 300 steps. |
 
 ### Parts of the empty window
 | Part | Private bytes | Source of the number | Who can reduce it |

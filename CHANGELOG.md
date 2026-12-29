@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.0.4 (in progress, 2026-12-28)
+Purpose: a picture and GIF viewer that is as small and efficient as possible, with controls for the mouse.
+
+### Removed
+- Video: playback, sound, pause, the Media Foundation code (`win/video.c`), its libraries and its file name endings. Purpose: less code and less memory. The program shows pictures and GIFs only.
+- The Space key. It only paused videos.
+
+### Added
+- Toolbar (`src/panel.blood`, `src/controls.blood`, `src/icons.blood`). Purpose: use the program with the mouse only. It has previous, next, fit, 100%, turn left, turn right and full screen.
+- Film strip (`src/strip.blood`, `win/thumb.c`). Purpose: see the files around the open file and open one with a click. Windows makes the thumbnails on a separate thread, so the window does not wait.
+- `F` keeps the film strip visible.
+- `tests/controls_check.blood` and `tools/controls.mjs`. Purpose: check the buttons, the film strip, the memory and the processor time in the real window. `npm test` does not run them.
+- `THIRD_PARTY.md`. Purpose: list the work of other people.
+
+### Changed
+- The folder list skips videos. A video that the user opens shows the message for an unsupported file.
+- The program reads the first 64 bytes of a file before it reads all of it. Purpose: a large video or RAW file does not enter memory.
+
+### Fixed
+- Memory no longer rises by 40 MB in a mixed folder. It stays near 136 MB for 300 steps. Only folders with videos showed this rise.
+
+### Known limits
+- Windows also stores the thumbnails in its own cache on the disk, as it does for File Explorer.
+- An animated WebP shows its first frame only.
+
 ## 0.0.3 (in progress, 2026-12-28)
 Purpose: open one file, then move through its folder with the keyboard. Show each photo and video upright.
 

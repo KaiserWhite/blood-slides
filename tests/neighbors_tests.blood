@@ -10,9 +10,8 @@ fn list_of(names: [str], at: u64) -> slides.folder.Folder {
     slides.folder.Folder { dir: "C:\\p", names: move own, at }
 }
 
-test "the neighbors are the next and the previous file, but no video" {
+test "the neighbors are the next and the previous file" {
     assert around(list_of(["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 0)) == ["C:\\p\\b.jpg", "C:\\p\\d.jpg"]
-    assert around(list_of(["a.jpg", "b.mp4", "c.jpg"], 0)) == ["C:\\p\\c.jpg"]
     assert around(list_of(["a.jpg", "b.jpg"], 0)) == ["C:\\p\\b.jpg"]
     assert around(list_of(["a.jpg"], 0)).is_empty()
     assert around(slides.folder.Folder {}).is_empty()
@@ -62,6 +61,26 @@ test "the helper decodes two neighbors, and other photos leave the memory" {
         }
         jobs.release()
         done.release()
+    }
+}
+
+// The file has the start of an MP4 file, then many zeros.
+test "a large file of an unknown kind does not enter memory" {
+    provide { std.sys.Host, slides.native.Codec } {
+        let dir = std.r#test.TempDir.with_prefix("slides")?
+        defer dir.close_quiet()
+        let film: Vec<u8> = Vec.filled(100_000, 0u8)
+        let start: [u8; 12] = [0, 0, 0, 32, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D]
+        for i in 0..12 { film[i] = start[i] }
+        let file = dir.join("film.mp4")?
+        std.sys.Fs.write(file, film)?
+        let got = read_picture(file)?
+        assert got.len() == START
+        let head = try read_header(file, got)
+        assert head is .Err(e) && e == .Unsupported
+        fill(dir)?
+        let photo = dir.join("1.jpg")?
+        assert read_picture(photo)? == std.sys.Fs.read(photo)?
     }
 }
 

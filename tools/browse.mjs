@@ -32,7 +32,7 @@ function part(values, share) {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))];
 }
 
-// Collect the times. Each file has its own line, because a video opens in a different way than a photo.
+// Collect the times. Each file has its own line, because a GIF opens in a different way than a photo.
 const times = new Map();
 function addStep([, , us, ...title]) {
   const name = title.join(" ");

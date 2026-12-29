@@ -24,7 +24,7 @@ fn step(mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sy
     slides.main.turn(mut r, mut b.s)
 }
 
-// Run `count` turns with a short pause after each turn. A video needs this time.
+// Run `count` turns with a short pause after each turn. The helper thread needs this time.
 fn spin(count: u64, mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost, slides.native.Native } {
     for _i in 0..count {
         let _ = step(mut b, jobs, done, mut r)
@@ -158,22 +158,22 @@ fn time_step(mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: s
     (std.perf.now_ns() - began) / 1000
 }
 
+// Print a line and wait, so tools/browse.mjs can read the memory of the program.
+fn report_memory(steps: u64) needs { std.sys.Host } {
+    std.sys.Stdio.eprintln("memory $steps")
+    std.sys.Clock.sleep(std.time.Duration { ns: 1_500_000_000 })
+}
+
 // Step `count` times. The user looks at each picture for `pause` turns of about 16 ms. tools/browse.mjs reads the memory at each line with "memory".
 fn steps(path: str, count: u64, pause: u64, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
     let b = Bench {}
     start(path, mut b, jobs, done, mut r)
-    let home = b.s.at
-    let last: u64 = 0
+    report_memory(0)
     for i in 1..=count {
         let us = time_step(mut b, jobs, done, mut r)
         std.sys.Stdio.eprintln("step $i $us ${b.s.title}")
         spin(pause, mut b, jobs, done, mut r)
-        // A video needs more memory than a photo, so compare the numbers of the same file only.
-        if b.s.at == home && (last == 0 || i >= last + count / 7) {
-            last = i
-            std.sys.Stdio.eprintln("memory $i")
-            std.sys.Clock.sleep(std.time.Duration { ns: 1_500_000_000 })
-        }
+        if i % std.num.max(count / 6, 1) == 0 { report_memory(i) }
     }
 }
 

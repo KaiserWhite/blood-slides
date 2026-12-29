@@ -1,0 +1,77 @@
+// The icons of the controls. Each icon is a function that draws lines on a small canvas.
+// The icons use the style of the Lucide icons in Blood UI: a grid of 24 x 24 units, lines of 2 units, round ends.
+// Drawn icons need no font, so they do not load the text memory of `pkg/ui` (see DESIGN.md).
+// Related: src/panel.blood puts the icons on buttons.
+namespace slides.icons
+
+const PI: f32 = 3.14159265
+
+// The size of the icon in points, and the line style.
+pub struct Pen { pub size: f32, pub line: ui.canvas.StrokeStyle }
+
+// Make a pen for one icon.
+pub fn pen(size: f32, color: ui.Color) -> Pen {
+    Pen { size, line: ui.canvas.StrokeStyle { width: size / 12.0, ink: color, caps: ui.CAP_ROUND } }
+}
+
+// Change a place on the grid to a place on the canvas.
+fn at(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * p.size / 24.0, y * p.size / 24.0) }
+
+// Connect a list of places with lines. The list holds x and y in turn.
+fn path(mut c: ui.canvas.Ctx, p: Pen, places: [f32]) {
+    for i in 0..places.len() / 2 - 1 {
+        c.line(at(p, places[2 * i], places[2 * i + 1]), at(p, places[2 * i + 2], places[2 * i + 3]), p.line)
+    }
+}
+
+// Draw a part of a circle. An angle of 0 points to the right, and angles grow clockwise.
+fn arc(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, radius: f32, from: f32, to: f32) {
+    c.arc(at(p, x, y), radius * p.size / 24.0, from, to, p.line)
+}
+
+// ---------------------------------------------------------------- icons
+
+pub fn previous(mut c: ui.canvas.Ctx, p: Pen) { path(mut c, p, [15.0, 18.0, 9.0, 12.0, 15.0, 6.0]) }
+
+pub fn next(mut c: ui.canvas.Ctx, p: Pen) { path(mut c, p, [9.0, 18.0, 15.0, 12.0, 9.0, 6.0]) }
+
+// Four corners of a window with the whole picture inside.
+pub fn fit(mut c: ui.canvas.Ctx, p: Pen) {
+    path(mut c, p, [3.0, 7.0, 3.0, 4.0, 6.0, 4.0])
+    path(mut c, p, [18.0, 4.0, 21.0, 4.0, 21.0, 7.0])
+    path(mut c, p, [21.0, 17.0, 21.0, 20.0, 18.0, 20.0])
+    path(mut c, p, [6.0, 20.0, 3.0, 20.0, 3.0, 17.0])
+    path(mut c, p, [7.0, 8.5, 17.0, 8.5, 17.0, 15.5, 7.0, 15.5, 7.0, 8.5])
+}
+
+// The sign "1:1", drawn with lines: one picture pixel for one screen pixel.
+pub fn actual(mut c: ui.canvas.Ctx, p: Pen) {
+    path(mut c, p, [3.5, 8.5, 6.0, 6.5, 6.0, 17.5])
+    path(mut c, p, [15.5, 8.5, 18.0, 6.5, 18.0, 17.5])
+    path(mut c, p, [12.0, 10.0, 12.0, 10.05])
+    path(mut c, p, [12.0, 15.0, 12.0, 15.05])
+}
+
+// An open circle with an arrow at the top left.
+pub fn turn_left(mut c: ui.canvas.Ctx, p: Pen) {
+    arc(mut c, p, 12.0, 12.0, 9.0, -0.5 * PI, PI)
+    c.quad_bezier(at(p, 12.0, 3.0), at(p, 7.5, 3.0), at(p, 5.26, 5.74), p.line)
+    path(mut c, p, [5.26, 5.74, 3.0, 8.0, 8.0, 8.0])
+    path(mut c, p, [3.0, 3.0, 3.0, 8.0])
+}
+
+// The mirror picture of `turn_left`.
+pub fn turn_right(mut c: ui.canvas.Ctx, p: Pen) {
+    arc(mut c, p, 12.0, 12.0, 9.0, 0.0, 1.5 * PI)
+    c.quad_bezier(at(p, 12.0, 3.0), at(p, 16.5, 3.0), at(p, 18.74, 5.74), p.line)
+    path(mut c, p, [18.74, 5.74, 21.0, 8.0, 16.0, 8.0])
+    path(mut c, p, [21.0, 3.0, 21.0, 8.0])
+}
+
+// Two arrows that point to opposite corners.
+pub fn full(mut c: ui.canvas.Ctx, p: Pen) {
+    path(mut c, p, [15.0, 3.5, 20.5, 3.5, 20.5, 9.0])
+    path(mut c, p, [9.0, 20.5, 3.5, 20.5, 3.5, 15.0])
+    path(mut c, p, [20.5, 3.5, 14.0, 10.0])
+    path(mut c, p, [3.5, 20.5, 10.0, 14.0])
+}

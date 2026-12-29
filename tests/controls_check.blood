@@ -1,0 +1,304 @@
+// A check program for the toolbar and the film strip.
+// It opens the real window, sends pointer events and keys to it through `pkg/ui`, and prints the result.
+// `npm test` does not run it, because it needs a screen. tools/controls.mjs builds and starts it:
+//   controls_check.exe photo <file> <prefix>    show and hide the controls, use each button and the strip
+//   controls_check.exe late <file>              start the thread of the film strip as the program does
+//   controls_check.exe memory <file>            show the controls, then scroll through all files
+//   controls_check.exe rest <file>              show the controls, let them hide, then wait for input
+// Do not move the mouse over the window during a check.
+namespace slides.controls_check
+
+// ---------------------------------------------------------------- the program under test
+
+// The four queues between the threads (see src/main.blood, `show`).
+struct Bench {
+    s: slides.main.State = slides.main.State {}
+    media: slides.main.Media = slides.main.Media {}
+    shelf: slides.main.Shelf = slides.main.Shelf {}
+    bad: u64 = 0
+}
+
+// Run the main loop for `ms` milliseconds.
+fn spin(ms: u64, mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let end = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < end {
+        slides.main.prepare(mut b.shelf, jobs, done, mut b.media, mut r, mut b.s)
+        slides.main.serve_strip(b.shelf.folder, orders, thumbs, mut r, mut b.s)
+        r.wake_now()
+        let _ = slides.main.turn(mut r, mut b.s)
+        std.sys.Clock.sleep(std.time.Duration { ns: 8_000_000 })
+    }
+}
+
+// ---------------------------------------------------------------- input
+
+fn send(kind: u32, mods: u32, a: i32, b: i32, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { ui.WindowHost } {
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(kind, mods, a, b) }
+}
+
+fn point(kind: u32, x: f32, y: f32, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { ui.WindowHost } {
+    send(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32(), mut r)
+}
+
+fn click(x: f32, y: f32, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { ui.WindowHost } {
+    point(ui.engine.EV_MOVE, x - 1.0, y, mut r)
+    point(ui.engine.EV_MOVE, x, y, mut r)
+    point(ui.engine.EV_DOWN, x, y, mut r)
+    point(ui.engine.EV_UP, x, y, mut r)
+}
+
+// Press the toolbar button with the number `n`, counted from the left.
+fn press(n: u64, s: slides.main.State, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { ui.WindowHost } {
+    let dock = slides.controls.dock_box(s.stage)
+    let step = slides.controls.BUTTON + slides.controls.BUTTON_GAP
+    click(dock.x + slides.controls.DOCK_PAD + slides.controls.BUTTON / 2.0 + n.to_f32() * step, dock.y + dock.h / 2.0, mut r)
+}
+
+// Click the slide with the number `n` in the strip.
+fn press_slide(n: u64, s: slides.main.State, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { ui.WindowHost } {
+    let tray = slides.controls.strip_box(s.stage, s.count)
+    let step = slides.strip.SLIDE_W + slides.strip.SLIDE_GAP
+    click(tray.x + slides.strip.TRAY_PAD + slides.strip.SLIDE_W / 2.0 + n.to_f32() * step, tray.y + tray.h / 2.0, mut r)
+}
+
+// ---------------------------------------------------------------- results
+
+// Print the state in one line and count a wrong result.
+fn judge(name: str, good: bool, mut b: Bench) needs { std.sys.Stdio } {
+    if !good { b.bad += 1 }
+    let f = slides.view.frame_of(b.s.cam, b.s.src)
+    std.sys.Stdio.eprintln("${if good { "ok  " } else { "BAD " }} $name: file ${b.s.at + 1}, picture ${f.w} x ${f.h}, turns ${b.s.turns}, shown ${b.s.desk.shown}, thumbnails ${b.s.desk.strip.thumbs.len()}, pointer ${b.s.desk.x}, ${b.s.desk.y}, over ${b.s.desk.over}, middle ${b.s.desk.strip.middle}, pin ${b.s.desk.strip.pin}")
+}
+
+fn shoot(name: str, prefix: str, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { ui.WindowHost } {
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot("${prefix}-${name}.png") }
+}
+
+// ---------------------------------------------------------------- photo
+
+fn photo(prefix: str, mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    judge("open", !b.s.desk.shown, mut b)
+    shoot("open", prefix, mut r)
+    // Windows joins two moves in one turn, so each move needs its own turn.
+    point(ui.engine.EV_MOVE, 300.0, 200.0, mut r)
+    spin(50, mut b, jobs, done, orders, thumbs, mut r)
+    point(ui.engine.EV_MOVE, 310.0, 200.0, mut r)
+    spin(1000, mut b, jobs, done, orders, thumbs, mut r)
+    judge("move", b.s.desk.shown, mut b)
+    shoot("shown", prefix, mut r)
+    spin(2100, mut b, jobs, done, orders, thumbs, mut r)
+    judge("3 seconds later", !b.s.desk.shown, mut b)
+    shoot("hidden", prefix, mut r)
+    // Each button, from left to right.
+    let home = b.s.at
+    let small = slides.view.frame_of(b.s.cam, b.s.src).w
+    press(1, b.s, mut r)
+    spin(400, mut b, jobs, done, orders, thumbs, mut r)
+    // The controls were hidden, so the same movement that shows them must not lose the click.
+    judge("click on hidden controls", b.s.desk.shown, mut b)
+    b.s.want = home
+    spin(3200, mut b, jobs, done, orders, thumbs, mut r)
+    judge("pointer over the toolbar keeps it", b.s.desk.shown, mut b)
+    press(1, b.s, mut r)
+    spin(300, mut b, jobs, done, orders, thumbs, mut r)
+    judge("next", b.s.at == home + 1, mut b)
+    press(0, b.s, mut r)
+    spin(300, mut b, jobs, done, orders, thumbs, mut r)
+    judge("previous", b.s.at == home, mut b)
+    press(3, b.s, mut r)
+    spin(500, mut b, jobs, done, orders, thumbs, mut r)
+    judge("actual size", !b.s.cam.fit || b.s.cam.zoom == 1.0 / b.s.stage.scale, mut b)
+    press(2, b.s, mut r)
+    spin(300, mut b, jobs, done, orders, thumbs, mut r)
+    judge("fit", b.s.cam.fit && slides.view.frame_of(b.s.cam, b.s.src).w == small, mut b)
+    press(5, b.s, mut r)
+    spin(300, mut b, jobs, done, orders, thumbs, mut r)
+    judge("turn right", b.s.turns == 1, mut b)
+    press(4, b.s, mut r)
+    spin(300, mut b, jobs, done, orders, thumbs, mut r)
+    judge("turn left", b.s.turns == 0, mut b)
+    let wide = b.s.stage.w
+    press(6, b.s, mut r)
+    spin(900, mut b, jobs, done, orders, thumbs, mut r)
+    judge("full screen", b.s.stage.w > wide, mut b)
+    press(6, b.s, mut r)
+    spin(900, mut b, jobs, done, orders, thumbs, mut r)
+    judge("full screen off", b.s.stage.w == wide, mut b)
+    strip(prefix, mut b, jobs, done, orders, thumbs, mut r)
+}
+
+// Click a slide, turn the wheel over the strip, and keep the strip with `F`.
+fn strip(prefix: str, mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let slots = slides.strip.slots(b.s.stage, b.s.count)
+    let from = slides.strip.first(b.s.desk.strip, b.s.count, slots)
+    press_slide(2, b.s, mut r)
+    spin(500, mut b, jobs, done, orders, thumbs, mut r)
+    judge("click on slide 3", b.s.at == from + 2, mut b)
+    let middle = b.s.desk.strip.middle
+    let zoom = b.s.cam.zoom
+    // The wheel works at the pointer, so put the pointer on the strip. A negative number turns the wheel to the user.
+    let tray = slides.controls.strip_box(b.s.stage, b.s.count)
+    point(ui.engine.EV_MOVE, tray.x + tray.w / 2.0, tray.y + tray.h / 2.0, mut r)
+    send(ui.engine.EV_SCROLL, 0, 0, -8 * 24 * 16, mut r)
+    spin(1500, mut b, jobs, done, orders, thumbs, mut r)
+    judge("wheel over the strip", b.s.desk.strip.middle > middle && b.s.cam.zoom == zoom, mut b)
+    shoot("scrolled", prefix, mut r)
+    send(ui.engine.EV_TEXT, 0, 0, 0x66, mut r)
+    point(ui.engine.EV_MOVE, 300.0, 200.0, mut r)
+    spin(3200, mut b, jobs, done, orders, thumbs, mut r)
+    judge("F keeps the strip", !b.s.desk.shown && slides.controls.strip_shows(b.s.desk), mut b)
+    shoot("pinned", prefix, mut r)
+    send(ui.engine.EV_TEXT, 0, 0, 0x66, mut r)
+    spin(600, mut b, jobs, done, orders, thumbs, mut r)
+    judge("F again hides it", !slides.controls.strip_shows(b.s.desk), mut b)
+}
+
+// ---------------------------------------------------------------- memory
+
+// Print a line and wait. tools/controls.mjs reads the memory and the processor time of the program at each line with "memory".
+fn stop_here(name: str) needs { std.sys.Host } {
+    std.sys.Stdio.eprintln("memory $name")
+    std.sys.Clock.sleep(std.time.Duration { ns: 1_500_000_000 })
+}
+
+// Scroll the strip from the first to the last file, `rounds` times. Wait until each part is loaded.
+fn memory(mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    stop_here("controls never shown")
+    b.s.desk.shown = true
+    b.s.desk.over = true
+    spin(3000, mut b, jobs, done, orders, thumbs, mut r)
+    stop_here("controls shown, ${b.s.desk.strip.thumbs.len()} thumbnails")
+    for round in 1..=4u64 {
+        let forward = round % 2 == 1
+        for _i in 0..b.s.count / 8 + 1 {
+            slides.strip.roll(mut b.s.desk.strip, if forward { 192.0 } else { -192.0 }, b.s.count, slides.strip.slots(b.s.stage, b.s.count))
+            r.invalidate(ui.app.MAIN)
+            wait_for_thumbs(mut b, jobs, done, orders, thumbs, mut r)
+        }
+        stop_here("scroll $round through ${b.s.count} files, ${b.s.desk.strip.thumbs.len()} thumbnails")
+    }
+    b.s.desk.shown = false
+    spin(1000, mut b, jobs, done, orders, thumbs, mut r)
+    stop_here("controls hidden again")
+}
+
+// Wait at most 5 seconds for the thumbnails.
+fn wait_for_thumbs(mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    for _i in 0..250 {
+        spin(20, mut b, jobs, done, orders, thumbs, mut r)
+        if b.s.desk.strip.asked.is_empty() { return }
+    }
+    judge("thumbnails did not arrive", false, mut b)
+}
+
+// ---------------------------------------------------------------- rest
+
+// Run the main loop as the program does: each turn waits for input. Return the number of turns.
+fn wait_turns(ms: u64, mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) -> u64 needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let end = std.perf.now_ns() + ms * 1_000_000
+    let turns: u64 = 0
+    while std.perf.now_ns() < end {
+        slides.main.prepare(mut b.shelf, jobs, done, mut b.media, mut r, mut b.s)
+        slides.main.serve_strip(b.shelf.folder, orders, thumbs, mut r, mut b.s)
+        let _ = slides.main.turn(mut r, mut b.s)
+        turns += 1
+    }
+    turns
+}
+
+// Show the controls and let them hide. Then the program must use almost no processor time.
+fn rest(mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    point(ui.engine.EV_MOVE, 300.0, 200.0, mut r)
+    spin(50, mut b, jobs, done, orders, thumbs, mut r)
+    point(ui.engine.EV_MOVE, 310.0, 200.0, mut r)
+    spin(100, mut b, jobs, done, orders, thumbs, mut r)
+    judge("shown before the rest", b.s.desk.shown, mut b)
+    let _ = wait_turns(4000, mut b, jobs, done, orders, thumbs, mut r)
+    judge("hidden", !b.s.desk.shown, mut b)
+    stop_here("start of the rest")
+    let turns = wait_turns(20_000, mut b, jobs, done, orders, thumbs, mut r)
+    stop_here("end of the rest, 20 seconds and $turns turns later")
+}
+
+// ---------------------------------------------------------------- late start
+
+// Use the main loop of the program (`run_turns`). It must stop when the film strip shows for the first time.
+// Then start the thread, wait for the thumbnails, and close the window with Escape.
+fn late(mut b: Bench, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    point(ui.engine.EV_MOVE, 300.0, 200.0, mut r)
+    spin(50, mut b, jobs, done, orders, thumbs, mut r)
+    judge("no thread and no thumbnails before the strip shows", b.s.desk.strip.asked.is_empty(), mut b)
+    point(ui.engine.EV_MOVE, 310.0, 200.0, mut r)
+    let shows = slides.main.run_turns(false, .Strip, mut b.shelf, jobs, done, orders, thumbs, mut b.media, mut r, mut b.s)
+    judge("the loop stops for the strip", shows, mut b)
+    scope {
+        let artist = fork { slides.strip.work(orders, thumbs) }
+        spin(1000, mut b, jobs, done, orders, thumbs, mut r)
+        judge("the late thread gives thumbnails", b.s.desk.strip.thumbs.len() > 1 && b.s.desk.strip.asked.is_empty(), mut b)
+        send(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0, mut r)
+        let open = slides.main.run_turns(false, .Close, mut b.shelf, jobs, done, orders, thumbs, mut b.media, mut r, mut b.s)
+        judge("Escape ends the loop", !open, mut b)
+        slides.strip.stop(orders)
+        artist.join_ok()
+    }
+}
+
+// ---------------------------------------------------------------- start
+
+// Open the file and run the check. Return the number of wrong results.
+fn choose(args: [str], jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) -> u64 needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    let b = Bench {}
+    b.media = slides.main.open_media(args[1], mut b.s)
+    b.shelf.folder = slides.folder.open_folder(args[1])
+    slides.main.place_in(b.shelf.folder, mut b.s)
+    r.wake_now()
+    let _ = slides.main.turn(mut r, mut b.s)
+    slides.main.sync_stage(r, mut b.s)
+    spin(600, mut b, jobs, done, orders, thumbs, mut r)
+    match args[0] {
+        "photo" => photo(args[2], mut b, jobs, done, orders, thumbs, mut r)
+        "late" => late(mut b, jobs, done, orders, thumbs, mut r)
+        "rest" => rest(mut b, jobs, done, orders, thumbs, mut r)
+        _ => memory(mut b, jobs, done, orders, thumbs, mut r)
+    }
+    b.bad
+}
+
+// Open the window, start the threads and run the check.
+fn run(args: [str]) -> u8 needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    let r = ui.app.Runner.open<ui.app.Main, slides.main.Msg>()
+    defer r.close()
+    let jobs: std.sync.Channel<slides.neighbors.Job> = std.sync.Channel.unbounded()
+    let done: std.sync.Channel<slides.neighbors.Photo> = std.sync.Channel.unbounded()
+    let orders: std.sync.Channel<slides.strip.Job> = std.sync.Channel.unbounded()
+    let thumbs: std.sync.Channel<slides.strip.Done> = std.sync.Channel.unbounded()
+    let bad: u64 = 0
+    scope {
+        let helper = fork { slides.neighbors.work(jobs, done) }
+        // The command `late` starts the thread of the film strip itself.
+        if args[0] == "late" {
+            bad = choose(args, jobs, done, orders, thumbs, mut r)
+        } else {
+            let artist = fork { slides.strip.work(orders, thumbs) }
+            bad = choose(args, jobs, done, orders, thumbs, mut r)
+            slides.strip.stop(orders)
+            artist.join_ok()
+        }
+        slides.neighbors.stop(jobs)
+        helper.join_ok()
+    }
+    jobs.release()
+    done.release()
+    orders.release()
+    thumbs.release()
+    std.sys.Stdio.eprintln("wrong results: $bad")
+    if bad == 0 { 0 } else { 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, slides.native.Native } {
+        let args = std.os.args()
+        if args.len() < 2 || (args[0] == "photo" && args.len() < 3) { return 2 }
+        run(args)
+    }
+}

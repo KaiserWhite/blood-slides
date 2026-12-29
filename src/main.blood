@@ -1,8 +1,9 @@
-// The program: it opens one window, shows one picture or video and handles the input.
+// The program: it opens one window, shows one picture or GIF and handles the input.
 // Related: src/view.blood has the fit and zoom math. src/picture.blood decodes the file.
 // src/neighbors.blood decodes the next and the previous file on a second thread.
 // src/browse.blood has the arrow keys, the mouse drag and the view keys. It belongs to this namespace.
-// src/orient.blood turns pixels. src/native.blood calls Windows for video, HEIC, RAW, and drag and drop.
+// src/panel.blood has the toolbar and the film strip. It belongs to this namespace too.
+// src/orient.blood turns pixels. src/native.blood calls Windows for HEIC, RAW, thumbnails, and drag and drop.
 //
 // Use: blood-slides.exe <file> [--report]
 //      blood-slides.exe --probe-wic <file>     prints the picture size that the Windows codecs give
@@ -11,26 +12,27 @@ namespace slides.main
 
 // ---------------------------------------------------------------- types
 
-// Everything the user can do, and the GIF timer. `Toggle` pauses or starts a video.
+// Everything the user can do, and the GIF timer.
 // src/browse.blood handles `Go` (another file), `Hold` (mouse drag) and `Look` (zoom keys and turns).
+// src/panel.blood handles `Act` (the controls).
 @derive(Copy)
 pub enum Msg {
     Resized { info: ui.WindowInfo }
     Wheel { dy: f32, x: f32, y: f32 }
     Tick
-    Toggle
     Go { step: slides.folder.Step }
     Hold { hand: Hand }
     Look { look: Look }
+    Act { act: Act }
     Close
 }
 
 // The state that the draw function reads. `due_ns` is the time of the next GIF frame, or 0.
-// `toggle` is true after the user pressed Space, until `steer_video` handles it.
 // `src` is the upright size of the picture. It includes the turns of the user.
 // `turns` counts the turns of the user to the right, from 0 to 3.
 // `at` is the place of the open file in a list of `count` files. An arrow key changes `want`.
 // Then `open_wanted` opens that file. `held` is true while the user drags from `hand_x`, `hand_y`.
+// `desk` is the state of the controls (see src/controls.blood). It stays when another file opens.
 pub struct State {
     src: slides.view.Extent = slides.view.Extent {}
     stage: slides.view.Stage = slides.view.Stage {}
@@ -40,7 +42,6 @@ pub struct State {
     problem: str = ""
     due_ns: u64 = 0
     tick: bool = false
-    toggle: bool = false
     turns: u32 = 0
     at: u64 = 0
     want: u64 = 0
@@ -48,13 +49,13 @@ pub struct State {
     held: bool = false
     hand_x: f32 = 0.0
     hand_y: f32 = 0.0
+    desk: slides.controls.Desk = slides.controls.Desk {}
 }
 
 // The open file. A still picture has a `path` and a `head` (see src/neighbors.blood).
 // `photo` holds its pixels at the size of the window. The program reads the file again when it needs more detail.
 // A GIF has a `movie`. An empty window has none of them.
-// A video has a `video` handle from src/native.blood (0 = none). `frame` holds its current pixels.
-// `loaded` is the decoded size of a still picture or a video, in eighths (0 = not decoded).
+// `loaded` is the decoded size of a still picture, in eighths (0 = not decoded).
 // `turns` is the value of `State.turns` for the pixels on the screen.
 pub struct Media {
     path: str = ""
@@ -62,14 +63,8 @@ pub struct Media {
     photo: Option<slides.neighbors.Photo> = .None
     loaded: u32 = 0
     movie: Option<slides.picture.Movie> = .None
-    video: u64 = 0
-    frame: Vec<u8> = []
     turns: u32 = 0
 }
-
-// The wait between two looks at a running video, in milliseconds. This is short enough for 60 frames
-// each second. A look without a new frame does not draw the window.
-const VIDEO_WAIT_MS: u64 = 8
 
 // ---------------------------------------------------------------- draw
 
@@ -101,22 +96,31 @@ fn draw_message(s: State, mut v: ui.View<Msg>) {
     v.col("across", ui.Box { align: .Center }) { mut v => v.text("problem", s.problem, look) }
 }
 
-// Draw the window. The stage box covers the window and receives the wheel.
-// `pkg/ui` handles F11 itself: it switches full screen and sends a new window size.
-fn draw(s: State, mut v: ui.View<Msg>) {
+// Draw the picture or a message on the stage.
+fn draw_stage(s: State, mut v: ui.View<Msg>) {
     let look = v.style(ui.Style { bg: .Some(stage_color()), clip_children: true })
     v.row("stage", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
         if !s.picture.is_none() { draw_picture(s, mut v) } else { draw_message(s, mut v) }
     }
+}
+
+// Draw the window: the stage, and the controls above it (`draw_panel` in src/panel.blood).
+// The window box receives the wheel and the pointer, also when the pointer is on a control.
+// `pkg/ui` handles F11 itself: it switches full screen and sends a new window size.
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.stack("window", ui.Box { h: .Fill }) { mut v =>
+        draw_stage(s, mut v)
+        draw_panel(s, mut v)
+    }
     v.on_input { move e =>
         match e.kind {
             .Wheel { dy, .. } => .Send(Msg.Wheel { dy, x: e.x, y: e.y })
-            _ => hand_reply(e, s.held)
+            _ => pointer_reply(e, s)
         }
     }
     v.key(.Escape, ui.Mods {}, Msg.Close)
-    v.key(.Space, ui.Mods {}, Msg.Toggle)
     bind_keys(mut v)
+    bind_panel_keys(mut v)
 }
 
 // ---------------------------------------------------------------- update
@@ -127,6 +131,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Resized { info } => {
             s.stage = slides.view.Stage { w: info.w, h: info.h, scale: info.scale }
             s.cam = slides.view.settle(s.cam, s.src, s.stage)
+            slides.controls.resize(mut s.desk, s.stage, s.count, std.perf.now_ns())
         }
         .Wheel { dy, x, y } => {
             s.cam = slides.view.zoom_at(s.cam, s.src, s.stage, slides.view.wheel_factor(dy), x, y)
@@ -134,14 +139,12 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tick => {
             s.tick = true
         }
-        .Toggle => {
-            s.toggle = true
-        }
         .Go { step } => {
             s.want = slides.folder.step_from(s.want, s.count, step)
         }
         .Hold { hand } => move_hand(mut s, hand)
         .Look { look } => change_look(mut s, look)
+        .Act { act } => do_act(mut s, act, mut cmds)
         .Close => cmds.quit()
     }
 }
@@ -157,16 +160,8 @@ fn explain(e: image.Error) -> str {
     }
 }
 
-// Open a video. Windows reads the file itself, so a large video does not enter memory.
-// The picture size is known later. `refresh_video` stores it.
-fn open_video(path: str) -> Media needs { slides.native.Win } fails { image.Error } {
-    let video = slides.native.Win.video_open(std.bytes.of_str(path))
-    if video == 0 { fail image.Error.Malformed }
-    Media { video }
-}
-
 // Read the file header, store the picture size and choose still or moving.
-fn open_bytes(path: str, move bytes: Vec<u8>, mut s: State) -> Media needs { slides.native.Native } fails { image.Error } {
+fn open_bytes(path: str, move bytes: Vec<u8>, mut s: State) -> Media needs { slides.native.Codec } fails { image.Error } {
     let head = slides.neighbors.read_header(path, bytes)?
     s.src = slides.orient.turned_size(head.stored, head.pose)
     if head.moving {
@@ -177,12 +172,11 @@ fn open_bytes(path: str, move bytes: Vec<u8>, mut s: State) -> Media needs { sli
 }
 
 // Open the file at `path`. A problem becomes a message in the window.
-fn open_media(path: str, mut s: State) -> Media needs { std.sys.Fs, slides.native.Native } {
+fn open_media(path: str, mut s: State) -> Media needs { std.sys.Fs, slides.native.Codec } {
     if path.is_empty() { return Media {} }
     s.title = std.path.file_name_in(.Windows, path) ?? path.clone()
     try {
-        if slides.picture.is_video(path) { return open_video(path)? }
-        let bytes = std.sys.Fs.read(path)?
+        let bytes = slides.neighbors.read_picture(path)?
         open_bytes(path, move bytes, mut s)?
     } catch {
         std.sys.IoError { .. } => {
@@ -219,7 +213,7 @@ fn upload_turned(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, pixels: v
 // Decode a still picture when the window needs a different size, or after the user turned the view.
 // The photo in `media.photo` saves a decode when it has the correct size.
 // A photo at the size of the window stays in memory. A photo for a zoom can be very large, so it does not stay.
-fn refresh_still(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } fails { std.sys.IoError, image.Error } {
+fn refresh_still(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Codec } fails { std.sys.IoError, image.Error } {
     let wanted = slides.view.eighths_for(s.cam.zoom, s.stage.scale)
     if media.turns == s.turns && !slides.view.must_reload(media.loaded, wanted, s.cam.fit) { return }
     let pose = slides.orient.turned(media.head.pose, s.turns)
@@ -248,62 +242,10 @@ fn advance_movie(mut movie: slides.picture.Movie, mut s: State) fails { image.Er
     s.due_ns = slides.picture.next_due(due, now, show_ms)
 }
 
-// Copy a video frame to the graphics card. A video uses external slot 1, not an image slot:
-// `pkg/ui` keeps a second copy of each image in memory, but not of an external slot.
-fn upload_frame(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, pixels: [u8], w: u32, h: u32) needs { ui.WindowHost } {
-    let .Some(slot) = ui.ExternalSlot.new(1) else { return }
-    let done = false
-    let _ = r.with_window(ui.app.MAIN) { mut win =>
-        done = win.upload_external(slot, pixels, w.to_u64(), h.to_u64(), .Bgra8)
-    }
-    s.picture = if done { ui.ImageId.external(slot) } else { ui.ImageId.none() }
-    if !done { s.problem = "The graphics card did not accept this picture." }
-    r.invalidate(ui.app.MAIN)
-}
-
-// Turn a video frame when the user turned the view, then copy it to the graphics card.
-// `media.frame` holds the frame in the direction that Windows gives, `w` x `h` pixels.
-fn upload_turned_frame(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, pixels: [u8], w: u32, h: u32) needs { ui.WindowHost } {
-    if s.turns == 0 { return upload_frame(mut r, mut s, pixels, w, h) }
-    let turned = slides.orient.turn_pixels(pixels, w, h, slides.orient.Pose { turns: s.turns })
-    upload_frame(mut r, mut s, turned.pixels, turned.w, turned.h)
-}
-
-// Handle Space and set the wait time of the main loop. A video that runs needs short waits.
-fn steer_video(video: u64, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> slides.native.VideoInfo needs { slides.native.Win } fails { image.Error } {
-    if s.toggle { slides.native.Win.video_toggle(video) }
-    s.toggle = false
-    let info = slides.native.video_info(video)?
-    let busy = info.running || !info.ready
-    r.set_idle_wait_ms(if busy { VIDEO_WAIT_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
-    info
-}
-
-// Show the next video frame when there is one. The main loop calls this after each turn.
-// A paused video has no new frame, but a larger window, a zoom or a turn needs new pixels.
-// Windows already applies the rotation tag of a video, so only the turns of the user remain.
-fn refresh_video(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost, slides.native.Win } fails { image.Error } {
-    let info = steer_video(media.video, mut r, mut s)?
-    if !info.ready { return }
-    let stored = slides.view.Extent { w: info.w.to_f32(), h: info.h.to_f32() }
-    s.src = slides.orient.turned_size(stored, slides.orient.Pose { turns: s.turns })
-    if !slides.view.is_ready(s.src, s.stage) { return }
-    s.cam = slides.view.settle(s.cam, s.src, s.stage)
-    let wanted = slides.view.eighths_for(s.cam.zoom, s.stage.scale)
-    let force = media.turns != s.turns || slides.view.must_reload(media.loaded, wanted, s.cam.fit)
-    let w = slides.picture.reduced(info.w, wanted)
-    let h = slides.picture.reduced(info.h, wanted)
-    if !slides.native.video_frame(media.video, w, h, force, mut media.frame)? { return }
-    media.loaded = wanted
-    media.turns = s.turns
-    upload_turned_frame(mut r, mut s, media.frame, w, h)
-}
-
 // Bring the picture up to date with the state.
 // `take` moves the movie out, because Blood cannot change a value inside an Option in place.
 // The movie goes back after each frame. A damaged GIF does not go back, so it stops.
-fn refresh(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } fails { std.sys.IoError, image.Error } {
-    if media.video != 0 { return refresh_video(mut media, mut r, mut s)? }
+fn refresh(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Codec } fails { std.sys.IoError, image.Error } {
     if !slides.view.is_ready(s.src, s.stage) { return }
     if !media.path.is_empty() {
         refresh_still(mut media, mut r, mut s)?
@@ -316,25 +258,18 @@ fn refresh(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Stat
     media.turns = s.turns
 }
 
-// Close the file. A video stops, and the main loop waits without a time limit again.
-fn close_media(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { slides.native.Win } {
-    if media.video != 0 { slides.native.Win.video_close(media.video) }
-    media = Media {}
-    r.set_idle_wait_ms(ui.app.DEFAULT_IDLE_WAIT_MS)
-}
-
 // Close the file after a failure and show the message.
 // The window must be told to draw again. Without this, it keeps its old frame.
-fn show_problem(move text: str, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost, slides.native.Win } {
+fn show_problem(move text: str, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
     s.problem = move text
-    close_media(mut media, mut r)
+    media = Media {}
     r.invalidate(ui.app.MAIN)
     r.wake_now()
 }
 
 // Call `refresh` and turn a failure into a message. The main loop calls this after each turn.
 // After a failure the file stays closed. A picture that is already on the screen stays there.
-fn refresh_or_explain(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+fn refresh_or_explain(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Codec } {
     try { refresh(mut media, mut r, mut s)? } catch {
         std.sys.IoError { .. } => show_problem("Blood-slides cannot open this file.", mut media, mut r, mut s)
         e => show_problem(explain(e), mut media, mut r, mut s)
@@ -343,14 +278,10 @@ fn refresh_or_explain(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, 
 
 // ---------------------------------------------------------------- drag and drop
 
-// Release the picture on the graphics card. A video frame and an image use different slots.
+// Release the picture on the graphics card.
 fn clear_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
     let old = s.picture
-    let slot = ui.ExternalSlot.new(1)
-    let _ = r.with_window(ui.app.MAIN) { mut w =>
-        w.release_image(old)
-        if old.is_external() && slot is .Some(used) { w.clear_external(used) }
-    }
+    let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(old) }
     s.picture = ui.ImageId.none()
 }
 
@@ -359,6 +290,7 @@ fn clear_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { u
 fn open_dropped(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
     let .Some(path) = slides.native.take_drop() else { return }
     shelf.folder = slides.folder.open_folder(path)
+    slides.strip.forget(mut s.desk.strip, s.stage.scale)
     open_listed(mut shelf, jobs, done, mut media, mut r, mut s)
 }
 
@@ -369,12 +301,13 @@ fn report(on: bool, step: str) needs { std.sys.Stdio } {
     if on { std.sys.Stdio.eprintln(step) }
 }
 
-// Run one turn: declare the window and the GIF timer, draw, then wait for input.
+// Run one turn: declare the window and the timers, draw, then wait for input.
 fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { ui.WindowHost } {
     r.next(mut s, { s, mut sh =>
         sh.window(ui.app.MAIN, s.title, 1280.0, 800.0)
         sh.on_change { info => Msg.Resized { info } }
         if s.due_ns != 0 && !s.tick { sh.at("frame", s.due_ns, Msg.Tick) }
+        set_timers(s, mut sh)
     }, { _id, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) })
 }
 
@@ -398,21 +331,31 @@ fn prepare(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done:
     slides.neighbors.follow(mut shelf.near, shelf.folder, s.stage, jobs, done)
 }
 
-// Repeat turns until the user closes the window.
-fn run_turns(talk: bool, mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, slides.native.Native } {
-    let waiting = talk
+// The event that stops `run_turns`: the film strip shows for the first time, or the window closes.
+@derive(Copy, Eq)
+pub enum Until { Strip, Close }
+
+// Repeat turns until the user closes the window. With `.Strip`, return true as soon as the film strip
+// shows. Then `show` starts the thread of the film strip and calls this function again.
+// `orders` and `thumbs` connect the main thread and the thread of the film strip (src/strip.blood).
+fn run_turns(talk: bool, until: Until, mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, slides.native.Native } {
+    let waiting = talk && s.picture.is_none()
     while true {
         prepare(mut shelf, jobs, done, mut media, mut r, mut s)
-        if !turn(mut r, mut s) { return }
+        if until == .Strip && slides.controls.strip_shows(s.desk) { return true }
+        serve_strip(shelf.folder, orders, thumbs, mut r, mut s)
+        if !turn(mut r, mut s) { return false }
         if waiting && !s.picture.is_none() {
             report(true, "picture")
             waiting = false
         }
     }
+    false
 }
 
 // Open the window and the file, then run until the user closes the window.
-// `fork` starts the helper thread. `scope` waits for its end.
+// `fork` starts a thread, and `scope` waits for its end. The helper starts at once.
+// The thread of the film strip starts when the strip shows for the first time.
 fn show(path: str, talk: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
     let s = State {}
     let media = open_media(path, mut s)
@@ -427,15 +370,23 @@ fn show(path: str, talk: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.task
     let _ = slides.native.Win.drop_accept()
     let jobs: std.sync.Channel<slides.neighbors.Job> = std.sync.Channel.unbounded()
     let done: std.sync.Channel<slides.neighbors.Photo> = std.sync.Channel.unbounded()
+    let orders: std.sync.Channel<slides.strip.Job> = std.sync.Channel.unbounded()
+    let thumbs: std.sync.Channel<slides.strip.Done> = std.sync.Channel.unbounded()
     scope {
         let helper = fork { slides.neighbors.work(jobs, done) }
-        run_turns(talk, mut shelf, jobs, done, mut media, mut r, mut s)
+        if run_turns(talk, .Strip, mut shelf, jobs, done, orders, thumbs, mut media, mut r, mut s) {
+            let artist = fork { slides.strip.work(orders, thumbs) }
+            let _ = run_turns(talk, .Close, mut shelf, jobs, done, orders, thumbs, mut media, mut r, mut s)
+            slides.strip.stop(orders)
+            artist.join_ok()
+        }
         slides.neighbors.stop(jobs)
         helper.join_ok()
     }
     jobs.release()
     done.release()
-    close_media(mut media, mut r)
+    orders.release()
+    thumbs.release()
     0
 }
 

@@ -7,7 +7,7 @@ fn placed(s: State) -> ui.Rect {
     let scene = ui.Scene.new<Msg>(s.stage.w, s.stage.h)
     let shell = ui.FakeShell {}
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => draw(s, mut v) }
-    let id = ui.key("stage").child("across").child("slide").child("picture")
+    let id = ui.key("window").child("stage").child("across").child("slide").child("picture")
     scene.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
 }
 

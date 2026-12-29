@@ -1,0 +1,104 @@
+// The state of the controls: when they show and where they are.
+// Every function here is pure, so a test can check it. Times are nanoseconds from `std.perf.now_ns`.
+// Related: src/panel.blood draws the controls and handles their messages. src/strip.blood has the film strip.
+// tests/controls_tests.blood tests this file.
+namespace slides.controls
+
+// The controls hide after this time without pointer movement.
+pub const HIDE_NS: u64 = 2_500_000_000
+
+// The state of the controls. It stays when another file opens.
+// `shown` is true while the toolbar shows. `over` is true while the pointer is on a control.
+// `x` and `y` are the last pointer place. `known` is false until the first pointer event.
+// `since` is the time of the last movement.
+pub struct Desk {
+    pub shown: bool = false
+    pub over: bool = false
+    pub known: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub since: u64 = 0
+    pub strip: slides.strip.Strip = slides.strip.Strip {}
+}
+
+// ---------------------------------------------------------------- places
+
+// Sizes in points. The panel has two parts: the film strip, and the dock (toolbar) below it.
+pub const EDGE: f32 = 16.0
+pub const GAP: f32 = 10.0
+pub const BUTTON: f32 = 36.0
+pub const BUTTON_GAP: f32 = 4.0
+pub const DOCK_PAD: f32 = 6.0
+pub const DOCK_H: f32 = 48.0
+const BUTTONS: f32 = 7.0
+
+// The toolbar.
+pub fn dock_box(stage: slides.view.Stage) -> slides.view.Frame {
+    let w = BUTTONS * BUTTON + (BUTTONS - 1.0) * BUTTON_GAP + 2.0 * DOCK_PAD
+    slides.view.Frame { x: (stage.w - w) / 2.0, y: stage.h - EDGE - DOCK_H, w, h: DOCK_H }
+}
+
+// The film strip for a list of `count` files. The width is 0 when the strip does not show.
+pub fn strip_box(stage: slides.view.Stage, count: u64) -> slides.view.Frame {
+    let w = slides.strip.width_of(slides.strip.slots(stage, count))
+    let h = slides.strip.TRAY_H
+    slides.view.Frame { x: (stage.w - w) / 2.0, y: stage.h - EDGE - DOCK_H - GAP - h, w, h }
+}
+
+// Report whether a place is in a box. The box grows by half a gap, so the pointer can cross from part to part.
+fn is_in(f: slides.view.Frame, x: f32, y: f32) -> bool {
+    let near = GAP / 2.0
+    let across = x >= f.x - near && x <= f.x + f.w + near
+    f.w > 0.0 && across && y >= f.y - near && y <= f.y + f.h + near
+}
+
+// Report whether the pointer is on one of the controls.
+pub fn is_over(stage: slides.view.Stage, count: u64, x: f32, y: f32) -> bool {
+    is_in(dock_box(stage), x, y) || is_in(strip_box(stage, count), x, y)
+}
+
+// ---------------------------------------------------------------- show and hide
+
+// Report whether the pointer has a new place. Windows also sends a move event when a window opens
+// below a pointer that stands still. Such an event must not show the controls.
+pub fn is_new_place(d: Desk, x: f32, y: f32) -> bool { !d.known || x != d.x || y != d.y }
+
+// Handle a pointer movement. The first event only tells where the pointer is.
+pub fn stir(mut d: Desk, stage: slides.view.Stage, count: u64, x: f32, y: f32, now: u64) {
+    if d.known && is_new_place(d, x, y) {
+        d.shown = true
+        d.since = now
+    }
+    d.known = true
+    d.x = x
+    d.y = y
+    d.over = is_over(stage, count, x, y)
+}
+
+// Handle a new window size. The controls move, so the pointer can now be next to them.
+pub fn resize(mut d: Desk, stage: slides.view.Stage, count: u64, now: u64) {
+    if d.over { d.since = now }
+    d.over = d.known && is_over(stage, count, d.x, d.y)
+}
+
+// Handle a pointer that leaves the window. The time starts again when the pointer was on a control.
+pub fn leave(mut d: Desk, now: u64) {
+    if d.over { d.since = now }
+    d.over = false
+    d.x = -1.0
+    d.y = -1.0
+}
+
+// Give the time at which the controls must hide, or 0 when they must stay.
+// `held` is true while the user drags the picture.
+pub fn hide_time(d: Desk, held: bool) -> u64 {
+    if !d.shown || d.over || held { 0 } else { d.since + HIDE_NS }
+}
+
+// Hide the controls when their time is over.
+pub fn rest(mut d: Desk, now: u64) {
+    if now >= d.since + HIDE_NS { d.shown = false }
+}
+
+// Report whether the film strip shows. `F` keeps it visible.
+pub fn strip_shows(d: Desk) -> bool { d.shown || d.strip.pin }

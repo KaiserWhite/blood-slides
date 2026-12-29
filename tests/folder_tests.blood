@@ -39,13 +39,13 @@ test "the letter table covers U+00C0 to U+017F" {
     assert plain_letter(0xE9) == 0x65 && plain_letter(0x17F) == 0x73 && plain_letter(0x180) == 0x180
 }
 
-test "the list has the media files in order" {
-    let names: Vec<str> = ["img10.jpg", "notes.txt", "img4.mp4", "été.png", "IMG2.JPG", "img1.jpg", "readme"]
+test "the list has the picture files in order and skips all others" {
+    let names: Vec<str> = ["img10.jpg", "notes.txt", "img4.gif", "img5.mp4", "img6.MOV", "été.png", "IMG2.JPG", "img1.jpg", "readme"]
     let folder = folder_of("C:\\pics\\img2.jpg", move names)
-    assert folder.names == ["été.png", "img1.jpg", "IMG2.JPG", "img4.mp4", "img10.jpg"]
+    assert folder.names == ["été.png", "img1.jpg", "IMG2.JPG", "img4.gif", "img10.jpg"]
     assert folder.at == 2
     assert title_of(folder) == "IMG2.JPG (3 of 5)"
-    assert path_at(folder, 3) == "C:\\pics\\img4.mp4"
+    assert path_at(folder, 3) == "C:\\pics\\img4.gif"
 }
 
 test "the open file is in the list when it is missing or has an unknown ending" {

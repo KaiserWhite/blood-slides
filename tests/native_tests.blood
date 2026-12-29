@@ -1,5 +1,5 @@
 // Tests for src/native.blood and the C code in win/. The picture tests use the real Windows codecs.
-// These tests open no window and play no sound.
+// These tests open no window.
 namespace slides.native
 
 // A TIFF file of 2 x 1 pixels: red, then blue. The `image` package cannot read TIFF, but Windows can.
@@ -67,10 +67,9 @@ test "Windows reads the orientation of a TIFF" {
 }
 
 test "a missing file gives an error" {
-    provide { Native } {
+    provide { Codec } {
         assert wic_size("no such file.heic").code < 0
         assert (try wic_decode("no such file.heic", 2, 2)).is_err()
-        assert Win.video_open(std.bytes.of_str("no such file.mp4")) == 0
     }
 }
 
@@ -83,11 +82,4 @@ test "a Windows result code becomes an error and a text" {
 
 test "a drop gives nothing when no file was dropped" {
     provide { Win } { assert take_drop().is_none() }
-}
-
-test "the file name tells a video" {
-    assert slides.picture.is_video("C:\\films\\Holiday.MP4")
-    assert slides.picture.is_video("clip.webm")
-    assert !slides.picture.is_video("photo.jpg")
-    assert !slides.picture.is_video("C:\\old.mp4\\photo")
 }

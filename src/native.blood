@@ -8,16 +8,12 @@ namespace slides.native
 pub shareable extern service Codec {
     fn wic_size(path: [u8], mut size: [u32]) -> i32 = "slides_wic_size";
     fn wic_decode(path: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "slides_wic_decode";
+    fn thumb(path: [u8], w: u32, h: u32, mut out: [u8], mut size: [u32]) -> i32 = "slides_thumb";
 }
 
 // The other C functions. Only the thread of the window can call them.
 pub extern service Win {
     fn print(text: [u8]) = "slides_print";
-    fn video_open(path: [u8]) -> u64 = "slides_video_open";
-    fn video_poll(video: u64, mut info: [u32]) -> i32 = "slides_video_poll";
-    fn video_frame(video: u64, w: u32, h: u32, force: u32, mut out: [u8]) -> i32 = "slides_video_frame";
-    fn video_toggle(video: u64) = "slides_video_toggle";
-    fn video_close(video: u64) = "slides_video_close";
     fn drop_accept() -> i32 = "slides_drop_accept";
     fn drop_take(mut out: [u8]) -> u64 = "slides_drop_take";
 }
@@ -29,9 +25,8 @@ pub bundle Native = { Win, Codec }
 
 // Windows result codes that mean "no codec for this file".
 // 0x88982F50 is WINCODEC_ERR_COMPONENTNOTFOUND. 0x88982F07 is WINCODEC_ERR_UNKNOWNIMAGEFORMAT.
-// 0xC00D36C4 is MF_E_UNSUPPORTED_BYTESTREAM_TYPE. 0xC00D36B4 is MF_E_INVALIDMEDIATYPE.
 // 0xC00D5212 is MF_E_TOPO_CODEC_NOT_FOUND. A HEIC file without the HEVC codec gives this one.
-const NO_CODEC: [u32; 5] = [0x88982F50, 0x88982F07, 0xC00D36C4, 0xC00D36B4, 0xC00D5212]
+const NO_CODEC: [u32; 3] = [0x88982F50, 0x88982F07, 0xC00D5212]
 
 // Give a Windows result code as text, for example "0x88982f50".
 pub fn code_text(code: i32) -> str {
@@ -75,27 +70,15 @@ pub fn wic_decode(path: str, w: u32, h: u32) -> image.Image needs { Codec } fail
     image.Image { w, h, pixels: move pixels }
 }
 
-// ---------------------------------------------------------------- video
-
-// The state of a video. `ready` is false while the file loads. Then the size is not known.
-@derive(Copy)
-pub struct VideoInfo { pub ready: bool, pub running: bool, pub w: u32, pub h: u32 }
-
-// Read the state of a video.
-pub fn video_info(video: u64) -> VideoInfo needs { Win } fails { image.Error } {
-    let info: Vec<u32> = [0, 0, 0]
-    let code = Win.video_poll(video, mut info)
-    if code < 0 { fail error_of(code) }
-    VideoInfo { ready: code > 0, running: info[2] != 0, w: info[0], h: info[1] }
-}
-
-// Copy a new video frame to `pixels` (BGRA). Return false when there is no new frame.
-pub fn video_frame(video: u64, w: u32, h: u32, force: bool, mut pixels: Vec<u8>) -> bool needs { Win } fails { image.Error } {
-    let need = w.to_u64() * h.to_u64() * 4
-    if pixels.len() != need { pixels = Vec.filled(need, 0u8) }
-    let code = Win.video_frame(video, w, h, if force { 1 } else { 0 }, mut pixels)
-    if code < 0 { fail error_of(code) }
-    code > 0
+// Get a thumbnail of a picture. It has at most `w` x `h` pixels.
+// The result has 0 x 0 pixels when Windows cannot make one, for example for a damaged file.
+pub fn thumb(path: str, w: u32, h: u32) -> image.Image needs { Codec } {
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
+    let size: Vec<u32> = [0, 0]
+    let code = Codec.thumb(std.bytes.of_str(path), w, h, mut pixels, mut size)
+    if code < 0 { return image.Image { w: 0, h: 0, pixels: [] } }
+    pixels.truncate(size[0].to_u64() * size[1].to_u64() * 4)
+    image.Image { w: size[0], h: size[1], pixels: move pixels }
 }
 
 // ---------------------------------------------------------------- drag and drop

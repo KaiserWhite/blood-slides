@@ -1,0 +1,217 @@
+// The film strip: small pictures ("thumbnails") of the files around the open file.
+// Windows makes the thumbnails (win/thumb.c). A thread of its own waits for them, so the window never waits.
+// The strip holds at most `LIMIT` thumbnails. It releases the ones that are far from the visible part.
+// Related: src/panel.blood draws the strip. src/main.blood starts the thread. tests/strip_tests.blood tests this file.
+namespace slides.strip
+
+// Sizes in points. A slide has the shape of a microscope slide: long glass with a label at one end.
+pub const SLIDE_W: f32 = 104.0
+pub const SLIDE_H: f32 = 64.0
+pub const LABEL_W: f32 = 14.0
+pub const SLIDE_GAP: f32 = 8.0
+pub const TRAY_PAD: f32 = 6.0
+pub const TRAY_H: f32 = 76.0
+// The largest thumbnail on a slide.
+pub const PICTURE_W: f32 = 82.0
+pub const PICTURE_H: f32 = 56.0
+
+// The most thumbnails in memory. `pkg/ui` allows 256 images for all uses.
+pub const LIMIT: u64 = 64
+// The strip also loads this many thumbnails on each side of the visible part.
+pub const MARGIN: u64 = 4
+// The most slides on the screen. With both margins they are fewer than `LIMIT`.
+pub const MOST_SLOTS: u64 = 48
+// One wheel notch has 24 points. It moves the strip by one slide.
+const NOTCH: f32 = 24.0
+
+// One loaded thumbnail. `at` is the place of the file in the list. `w` and `h` are pixels.
+// `image` is `none` when Windows cannot make a thumbnail. The strip then shows an empty slide.
+@derive(Copy)
+pub struct Thumb { pub at: u64, pub image: ui.ImageId, pub w: f32, pub h: f32 }
+
+// The state of the strip. `middle` is the file in the middle of the strip.
+// `carry` is the wheel travel that is too small for a step. `pin` is true when `F` keeps the strip visible.
+// `asked` has the files that the thread still must give back.
+// `edition` changes with each new folder, so a late thumbnail of the old folder is not used.
+// `stale` is true when all thumbnails belong to an old folder. `scale` is the display scale of the thumbnails.
+pub struct Strip {
+    pub middle: i64 = 0
+    pub carry: f32 = 0.0
+    pub pin: bool = false
+    pub thumbs: Vec<Thumb> = []
+    pub asked: Vec<u64> = []
+    pub edition: u64 = 0
+    pub stale: bool = false
+    pub scale: f32 = 1.0
+}
+
+// ---------------------------------------------------------------- places
+
+// Find how many slides fit in the window. One file needs no strip. A very low window has no room for it.
+pub fn slots(stage: slides.view.Stage, count: u64) -> u64 {
+    let room = stage.w - 32.0 - 2.0 * TRAY_PAD + SLIDE_GAP
+    if count < 2 || room < SLIDE_W + SLIDE_GAP || stage.h < 260.0 { return 0 }
+    let fits = (room / (SLIDE_W + SLIDE_GAP)).to_u64()
+    std.num.min(std.num.min(fits, count), MOST_SLOTS)
+}
+
+// The width of the strip with its padding.
+pub fn width_of(slots: u64) -> f32 {
+    if slots == 0 { return 0.0 }
+    slots.to_f32() * (SLIDE_W + SLIDE_GAP) - SLIDE_GAP + 2.0 * TRAY_PAD
+}
+
+// Keep the middle in the range where all slots have a file.
+fn legal_middle(middle: i64, count: u64, slots: u64) -> i64 {
+    let half = (slots / 2).to_i64()
+    let last = (count - slots).to_i64() + half
+    std.num.max(half, std.num.min(middle, last))
+}
+
+// Find the first visible file. `slots` must not be larger than `count`.
+pub fn first(strip: Strip, count: u64, slots: u64) -> u64 {
+    if slots == 0 || slots > count { return 0 }
+    (legal_middle(strip.middle, count, slots) - (slots / 2).to_i64()).to_u64()
+}
+
+// Put the open file in the middle.
+pub fn follow(mut strip: Strip, at: u64) {
+    strip.middle = at.to_i64()
+    strip.carry = 0.0
+}
+
+// Scroll with the wheel. A touchpad sends many small steps, so `carry` keeps the remainder.
+pub fn roll(mut strip: Strip, dy: f32, count: u64, slots: u64) {
+    if slots == 0 { return }
+    strip.carry += dy / NOTCH
+    let steps = strip.carry.to_i64()
+    strip.carry -= steps.to_f32()
+    let next = legal_middle(strip.middle, count, slots) + steps
+    strip.middle = legal_middle(next, count, slots)
+    // At an end of the list, a remainder must not delay the way back.
+    if strip.middle != next { strip.carry = 0.0 }
+}
+
+// Give the size in points of a thumbnail on its slide. A small picture does not grow.
+pub fn size_on_slide(t: Thumb, scale: f32) -> ui.Size {
+    if t.w <= 0.0 || t.h <= 0.0 { return ui.Size { w: 0.0, h: 0.0 } }
+    let zoom = std.f32.min(std.f32.min(PICTURE_W / t.w, PICTURE_H / t.h), 1.0 / scale)
+    ui.Size { w: t.w * zoom, h: t.h * zoom }
+}
+
+// Find the thumbnail of one file.
+pub fn find(strip: Strip, at: u64) -> Option<Thumb> {
+    for t in strip.thumbs { if t.at == at { return .Some(t) } }
+    .None
+}
+
+// ---------------------------------------------------------------- the thread
+
+// One request: make a thumbnail of at most `w` x `h` pixels. One answer: the pixels, or 0 x 0 pixels after a failure.
+pub struct Job { pub edition: u64, pub at: u64, pub path: str, pub w: u32, pub h: u32 }
+pub struct Done { pub edition: u64, pub at: u64, pub pixels: image.Image }
+
+// The work of the thread. It ends when the main thread closes the queue of requests.
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { slides.native.Codec } {
+    while (try jobs.recv()) is .Ok(job) {
+        let pixels = slides.native.thumb(job.path, job.w, job.h)
+        let _ = done.send(Done { edition: job.edition, at: job.at, pixels: move pixels })
+    }
+}
+
+// Stop the thread. It finishes one thumbnail and does not start the others.
+pub fn stop(jobs: std.sync.Channel<Job>) {
+    while jobs.try_recv() is .Ok(_) { }
+    jobs.close()
+}
+
+// ---------------------------------------------------------------- choose what to load
+
+// List the files that need a thumbnail: first the visible files, then the margin on both sides.
+pub fn wanted(from: u64, slots: u64, count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let end = std.num.min(from + slots, count)
+    for at in from..end { out.push(at) }
+    for at in end..std.num.min(end + MARGIN, count) { out.push(at) }
+    for at in (if from > MARGIN { from - MARGIN } else { 0 })..from { out.push(at) }
+    out
+}
+
+// Take back the requests that the thread did not start.
+pub fn withdraw(mut strip: Strip, jobs: std.sync.Channel<Job>) {
+    while jobs.try_recv() is .Ok(job) {
+        let at = job.at
+        strip.asked.retain { a => a != at }
+    }
+}
+
+// Ask for each wanted thumbnail that is missing. When the user scrolled, the old requests go first.
+pub fn ask(mut strip: Strip, want: Vec<u64>, folder: slides.folder.Folder, jobs: std.sync.Channel<Job>) {
+    let old = strip.asked.any { a => !want.contains(a) }
+    if old { withdraw(mut strip, jobs) }
+    let w = (PICTURE_W * strip.scale).to_u32()
+    let h = (PICTURE_H * strip.scale).to_u32()
+    for at in want {
+        if strip.asked.contains(at) || find(strip, at).is_some() { continue }
+        strip.asked.push(at)
+        let _ = jobs.send(Job { edition: strip.edition, at, path: slides.folder.path_at(folder, at), w, h })
+    }
+}
+
+// Find the thumbnail that is the farthest from the middle of the strip.
+pub fn farthest(thumbs: [Thumb], middle: i64) -> u64 {
+    let worst: u64 = 0
+    let most: i64 = -1
+    for i in 0..thumbs.len() {
+        let apart = thumbs[i].at.to_i64() - middle
+        let away = std.num.max(apart, 0 - apart)
+        if away > most {
+            most = away
+            worst = i
+        }
+    }
+    worst
+}
+
+// ---------------------------------------------------------------- graphics card
+
+// Store one thumbnail on the graphics card. The strip first releases one when it is full.
+fn accept(mut strip: Strip, move given: Done, middle: i64, mut w: ui.Window) needs { ui.WindowHost } {
+    let at = given.at
+    if given.edition != strip.edition { return }
+    strip.asked.retain { a => a != at }
+    if strip.thumbs.len() >= LIMIT {
+        let far = try strip.thumbs.remove(farthest(strip.thumbs, middle))
+        if far is .Ok(old) { w.release_image(old.image) }
+    }
+    let p = given.pixels
+    let image = if p.w == 0 { ui.ImageId.none() } else { w.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64()) }
+    strip.thumbs.push(Thumb { at, image, w: p.w.to_f32(), h: p.h.to_f32() })
+}
+
+// Take the finished thumbnails. Return true when there was one, so the window must draw again.
+pub fn collect(mut strip: Strip, middle: i64, done: std.sync.Channel<Done>, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let any = false
+    while done.try_recv() is .Ok(given) {
+        accept(mut strip, move given, middle, mut w)
+        any = true
+    }
+    any
+}
+
+// Mark all thumbnails as old. Call this for a new folder or a new display scale.
+pub fn forget(mut strip: Strip, scale: f32) {
+    strip.scale = scale
+    strip.stale = true
+}
+
+// Release the old thumbnails and the old requests.
+pub fn clean(mut strip: Strip, jobs: std.sync.Channel<Job>, mut w: ui.Window) needs { ui.WindowHost } {
+    if !strip.stale { return }
+    withdraw(mut strip, jobs)
+    for t in strip.thumbs { w.release_image(t.image) }
+    strip.thumbs.clear()
+    strip.asked.clear()
+    strip.edition += 1
+    strip.stale = false
+}

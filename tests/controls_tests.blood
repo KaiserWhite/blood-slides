@@ -1,0 +1,83 @@
+// Tests for src/controls.blood: when the controls show, and where they are.
+// The last tests run the real layout without a window. They compare it with the calculated places.
+namespace slides.main
+
+const SECOND: u64 = 1_000_000_000
+
+fn wide() -> slides.view.Stage { slides.view.Stage { w: 1280.0, h: 800.0, scale: 1.0 } }
+
+// Controls that show after a movement at `now`.
+fn moved(x: f32, y: f32, now: u64) -> slides.controls.Desk {
+    let d = slides.controls.Desk {}
+    slides.controls.stir(mut d, wide(), 9, 1.0, 1.0, now)
+    slides.controls.stir(mut d, wide(), 9, x, y, now)
+    d
+}
+
+test "a pointer that stands still does not show the controls" {
+    let d = slides.controls.Desk {}
+    slides.controls.stir(mut d, wide(), 9, 300.0, 200.0, SECOND)
+    slides.controls.stir(mut d, wide(), 9, 300.0, 200.0, 2 * SECOND)
+    assert !d.shown && !slides.controls.is_new_place(d, 300.0, 200.0)
+    assert slides.controls.hide_time(d, false) == 0
+}
+
+test "the controls hide 2.5 seconds after the last movement" {
+    let d = moved(300.0, 200.0, SECOND)
+    assert d.shown && slides.controls.hide_time(d, false) == 3_500_000_000
+    slides.controls.rest(mut d, 3_499_999_999)
+    assert d.shown
+    slides.controls.rest(mut d, 3_500_000_000)
+    assert !d.shown
+}
+
+test "the controls stay for a drag and for a pointer on a control" {
+    assert slides.controls.hide_time(moved(300.0, 200.0, SECOND), true) == 0
+    let d = moved(640.0, 760.0, SECOND)
+    assert d.over && slides.controls.hide_time(d, false) == 0
+    slides.controls.leave(mut d, 5 * SECOND)
+    assert slides.controls.hide_time(d, false) == 7_500_000_000
+}
+
+test "a new window size moves the controls away from the pointer" {
+    let d = moved(640.0, 760.0, SECOND)
+    slides.controls.resize(mut d, slides.view.Stage { w: 1920.0, h: 1200.0, scale: 1.0 }, 9, 5 * SECOND)
+    assert !d.over && slides.controls.hide_time(d, false) == 7_500_000_000
+}
+
+// Draw a state and return the box of one control, or a box of size -1.
+fn box_of(s: State, key: str) -> ui.Rect {
+    let scene = ui.Scene.new<Msg>(s.stage.w, s.stage.h)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => draw(s, mut v) }
+    scene.rect_of(ui.key("window").child("panel").child(key)) ?? ui.Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
+}
+
+fn same_place(got: ui.Rect, want: slides.view.Frame) -> bool {
+    let place = std.f32.abs(got.x - want.x) < 0.1 && std.f32.abs(got.y - want.y) < 0.1
+    place && std.f32.abs(got.w - want.w) < 0.1 && std.f32.abs(got.h - want.h) < 0.1
+}
+
+priv fn state_of(shown: bool, pin: bool) -> State {
+    let s = State { stage: wide(), count: 30, at: 12, want: 12 }
+    s.desk.shown = shown
+    s.desk.strip.pin = pin
+    slides.strip.follow(mut s.desk.strip, 12)
+    s
+}
+
+test "the layout puts each control on its calculated place" {
+    let s = state_of(true, false)
+    assert same_place(box_of(s, "dock"), slides.controls.dock_box(s.stage))
+    assert same_place(box_of(s, "strip"), slides.controls.strip_box(s.stage, s.count))
+}
+
+test "a strip that stays does not move when the toolbar hides" {
+    let s = state_of(false, true)
+    assert box_of(s, "dock").w < 0.0
+    assert same_place(box_of(s, "strip"), slides.controls.strip_box(s.stage, s.count))
+}
+
+test "hidden controls are not in the window" {
+    assert box_of(state_of(false, false), "strip").w < 0.0
+}

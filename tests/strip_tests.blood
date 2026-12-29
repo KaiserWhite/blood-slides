@@ -1,0 +1,75 @@
+// Tests for src/strip.blood: which files the film strip shows, loads and releases.
+namespace slides.strip
+
+fn window(w: f32) -> slides.view.Stage { slides.view.Stage { w, h: 800.0, scale: 1.0 } }
+
+test "the strip shows as many slides as fit" {
+    assert slots(window(1280.0), 300) == 11
+    assert slots(window(1280.0), 4) == 4
+    assert slots(window(1280.0), 1) == 0
+    assert slots(window(100.0), 300) == 0
+    assert slots(window(20000.0), 300) == MOST_SLOTS
+    assert width_of(11) <= 1280.0 - 32.0 && width_of(0) == 0.0
+}
+
+test "the open file is in the middle, except at the ends" {
+    let s = Strip {}
+    follow(mut s, 100)
+    assert first(s, 300, 11) == 95
+    follow(mut s, 2)
+    assert first(s, 300, 11) == 0
+    follow(mut s, 299)
+    assert first(s, 300, 11) == 289
+}
+
+test "the wheel scrolls by slides and stops at the ends" {
+    let s = Strip {}
+    follow(mut s, 0)
+    roll(mut s, 12.0, 300, 11)
+    assert first(s, 300, 11) == 0
+    roll(mut s, 12.0, 300, 11)
+    assert first(s, 300, 11) == 1
+    roll(mut s, 100000.0, 300, 11)
+    assert first(s, 300, 11) == 289
+    roll(mut s, -24.0, 300, 11)
+    assert first(s, 300, 11) == 288
+}
+
+test "visible files load first, then a margin on both sides" {
+    assert wanted(10, 3, 300) == [10, 11, 12, 13, 14, 15, 16, 6, 7, 8, 9]
+    assert wanted(0, 2, 3) == [0, 1, 2]
+    // The largest strip with both margins must fit in memory.
+    assert wanted(100, MOST_SLOTS, 300).len() <= LIMIT
+}
+
+test "the strip releases the thumbnail that is the farthest away" {
+    let none = ui.ImageId.none()
+    let all: Vec<Thumb> = []
+    for at in [50u64, 3, 60, 90] { all.push(Thumb { at, image: none, w: 0.0, h: 0.0 }) }
+    assert farthest(all, 55) == 1
+    assert farthest(all, 10) == 3
+}
+
+test "a thumbnail fits on its slide and does not grow" {
+    let t = Thumb { at: 0, image: ui.ImageId.none(), w: 164.0, h: 112.0 }
+    assert size_on_slide(t, 2.0) == ui.Size { w: 82.0, h: 56.0 }
+    let small = Thumb { at: 0, image: ui.ImageId.none(), w: 16.0, h: 16.0 }
+    assert size_on_slide(small, 1.0) == ui.Size { w: 16.0, h: 16.0 }
+}
+
+// Windows makes the thumbnail. A red picture must give red pixels in the correct order.
+test "Windows gives a thumbnail of a picture and nothing for a missing file" {
+    provide { std.sys.Host, slides.native.Codec } {
+        let dir = std.r#test.TempDir.with_prefix("slides")?
+        defer dir.close_quiet()
+        let file = dir.join("red é.png")?
+        let red: Vec<u8> = []
+        for _i in 0..300 * 200 { for b in [255u8, 0, 0, 255] { red.push(b) } }
+        std.sys.Fs.write(file, image.png_encode(image.Image { w: 300, h: 200, pixels: move red })?)?
+        let got = slides.native.thumb(file, 82, 56)
+        assert got.w == 82 && got.h > 50 && got.h <= 56
+        assert got.pixels.len() == got.w.to_u64() * got.h.to_u64() * 4
+        assert got.pixels[0] > 240 && got.pixels[2] < 15 && got.pixels[3] == 255
+        assert slides.native.thumb("no such file.png", 82, 56).w == 0
+    }
+}

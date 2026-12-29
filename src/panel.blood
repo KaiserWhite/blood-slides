@@ -1,0 +1,220 @@
+// The controls: toolbar and film strip. This file draws them and handles their messages.
+// This file belongs to the same namespace as src/main.blood, which has `State`, `Msg` and the main loop.
+// Related: src/controls.blood has the state and the places. src/strip.blood loads the thumbnails.
+// src/icons.blood draws the icons.
+//
+// The controls show no text. The first text on the screen needs much memory (see DESIGN.md).
+namespace slides.main
+
+// ---------------------------------------------------------------- messages
+
+// What the user does with the controls, and the timers of the controls.
+// `Stir` is a pointer movement. `Gone` means that the pointer left the window. `Rest` is the time to hide.
+// `Tock` wakes the main loop while thumbnails load. `Pick` opens a file of the film strip. `Roll` scrolls the strip.
+// `Pin` keeps the strip visible or lets it hide. `Full` switches full screen.
+@derive(Copy)
+pub enum Act {
+    Stir { x: f32, y: f32 }
+    Gone
+    Rest
+    Tock
+    Pick { at: u64 }
+    Roll { dy: f32 }
+    Pin
+    Full
+}
+
+fn act(a: Act) -> Msg { Msg.Act { act: a } }
+
+// Change a pointer event on the window into a message. src/browse.blood handles the buttons and the drag.
+fn pointer_reply(e: ui.InputEvent, s: State) -> ui.Reply<Msg> {
+    match e.kind {
+        .Move if !s.held && slides.controls.is_new_place(s.desk, e.x, e.y) => .Send(act(.Stir { x: e.x, y: e.y }))
+        .Leave if s.desk.shown => .Send(act(.Gone))
+        _ => hand_reply(e, s.held)
+    }
+}
+
+// The empty parts of a control take a press, so the press does not drag the picture.
+fn block_press(e: ui.InputEvent) -> ui.Reply<Msg> { if e.kind is .Down { .. } { .Take } else { .Pass } }
+
+// The film strip also takes the wheel, so the wheel does not zoom.
+fn strip_reply(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Wheel { dx, dy, .. } => .Send(act(.Roll { dy: dx + dy }))
+        _ => block_press(e)
+    }
+}
+
+// Bind `F`, with and without Caps Lock.
+fn bind_panel_keys(mut v: ui.View<Msg>) {
+    let (small, large): (u32, u32) = (0x66, 0x46)
+    for ch in [small, large] { v.key(ui.KeyIn.Char { ch }, ui.Mods {}, act(.Pin)) }
+}
+
+// ---------------------------------------------------------------- update
+
+// Handle one message of the controls.
+fn do_act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) {
+    let now = std.perf.now_ns()
+    match a {
+        .Stir { x, y } => slides.controls.stir(mut s.desk, s.stage, s.count, x, y, now)
+        .Gone => slides.controls.leave(mut s.desk, now)
+        .Rest => slides.controls.rest(mut s.desk, now)
+        .Tock => {}
+        .Pick { at } => {
+            s.want = at
+        }
+        .Roll { dy } => slides.strip.roll(mut s.desk.strip, dy, s.count, slides.strip.slots(s.stage, s.count))
+        .Pin => {
+            s.desk.strip.pin = !s.desk.strip.pin
+        }
+        .Full => cmds.fullscreen()
+    }
+}
+
+// Start the timers: the time to hide, and a short timer while thumbnails load.
+// Without a timer, the program waits for input and uses no processor time.
+fn set_timers(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let hide = slides.controls.hide_time(s.desk, s.held)
+    if hide != 0 { sh.at("rest", hide, act(.Rest)) }
+    if !s.desk.strip.asked.is_empty() { sh.at("thumbs", std.perf.now_ns() + 25_000_000, act(.Tock)) }
+}
+
+// ---------------------------------------------------------------- thumbnails
+
+// Take finished thumbnails and ask for missing ones. The main loop calls this before each turn.
+// A hidden strip loads nothing. It takes back the requests that did not start.
+fn serve_strip(folder: slides.folder.Folder, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    if s.desk.strip.scale != s.stage.scale { slides.strip.forget(mut s.desk.strip, s.stage.scale) }
+    let slots = slides.strip.slots(s.stage, s.count)
+    let from = slides.strip.first(s.desk.strip, s.count, slots)
+    let news = false
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        slides.strip.clean(mut s.desk.strip, orders, mut w)
+        news = slides.strip.collect(mut s.desk.strip, (from + slots / 2).to_i64(), thumbs, mut w)
+    }
+    if news { r.invalidate(ui.app.MAIN) }
+    if slides.controls.strip_shows(s.desk) && slots > 0 {
+        slides.strip.ask(mut s.desk.strip, slides.strip.wanted(from, slots, s.count), folder, orders)
+    } else {
+        slides.strip.withdraw(mut s.desk.strip, orders)
+    }
+}
+
+// ---------------------------------------------------------------- looks
+
+// DESIGN.md lists these colors. Only the open file in the strip has the red accent.
+fn plate_color() -> ui.Color { ui.Color.srgb(16, 16, 19, 0.92) }
+fn hover_color() -> ui.Color { ui.Color.srgb(39, 39, 42, 1.0) }
+fn pressed_color() -> ui.Color { ui.Color.srgb(64, 64, 67, 1.0) }
+fn icon_color() -> ui.Color { ui.Color.srgb(250, 250, 250, 1.0) }
+fn accent() -> ui.Color { ui.Color.srgb(178, 24, 36, 1.0) }
+fn glass_edge() -> ui.Color { ui.Color.srgb(214, 228, 232, 0.55) }
+
+fn fixed(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
+
+// The dark plate below a group of controls.
+// The controls fade in and out. `pkg/ui` draws the fade and then stops by itself.
+fn plate(corners: ui.CornerShape, radius: f32) -> ui.Style {
+    ui.Style {
+        bg: .Some(plate_color()), border: .Some(hover_color()), border_w: 1.0, corners, radius
+        shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.34, fade_enter: true, fade_exit: true
+    }
+}
+
+// ---------------------------------------------------------------- toolbar
+
+// Draw one button with an icon.
+// `label` is the name for screen readers. The font size 0 keeps the name off the screen.
+fn tool(mut v: ui.View<Msg>, key: str, label: str, paint: fn(mut ui.canvas.Ctx, slides.icons.Pen) -> (), move msg: Msg) {
+    let side = slides.controls.BUTTON
+    let pen = slides.icons.pen(18.0, icon_color())
+    v.stack(key, fixed(side, side)) { mut v =>
+        let look = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), radius: side / 2.0
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(hover_color()), pressed_bg: .Some(pressed_color())
+            focus_for: v.scope_id().child("action"), pad: ui.Insets.all(0.0)
+        })
+        v.button_box("action", label, .Fill, .Fill, look, move msg)
+        v.row("overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.canvas_static("icon", ui.Size { w: 18.0, h: 18.0 }) { mut c => paint(mut c, pen) }
+        }
+    }
+}
+
+// Draw the toolbar.
+fn draw_dock(s: State, mut v: ui.View<Msg>) {
+    let place = slides.controls.dock_box(s.stage)
+    let look = v.style(plate(.Capsule, 0.0))
+    let pad = ui.Insets.all(slides.controls.DOCK_PAD)
+    v.row("dock", ui.Box { gap: slides.controls.BUTTON_GAP, align: .Center, style: look, pad, ..fixed(place.w, place.h) }) { mut v =>
+        tool(mut v, "previous", "Previous file", slides.icons.previous, Msg.Go { step: .Previous })
+        tool(mut v, "next", "Next file", slides.icons.next, Msg.Go { step: .Next })
+        tool(mut v, "fit", "Fit to window", slides.icons.fit, Msg.Look { look: .Fit })
+        tool(mut v, "actual", "Actual size", slides.icons.actual, Msg.Look { look: .Actual })
+        tool(mut v, "left", "Turn left", slides.icons.turn_left, Msg.Look { look: .Turn { count: 3 } })
+        tool(mut v, "right", "Turn right", slides.icons.turn_right, Msg.Look { look: .Turn { count: 1 } })
+        tool(mut v, "full", "Full screen", slides.icons.full, act(.Full))
+    }
+    v.on_input { move e => block_press(e) }
+}
+
+// ---------------------------------------------------------------- film strip
+
+// Draw one glass slide: a thin light edge, a label at the left end and the thumbnail.
+// A slide without a thumbnail stays empty. `Thumb.image` is `none` when Windows cannot make one.
+fn draw_slide(s: State, at: u64, mut v: ui.View<Msg>) {
+    let open = at == s.at
+    let edge = if open { accent() } else { glass_edge() }
+    let label = if open { accent() } else { ui.Color.srgb(226, 234, 236, 0.78) }
+    v.stack_ix(at, fixed(slides.strip.SLIDE_W, slides.strip.SLIDE_H)) { mut v =>
+        let glass = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), radius: 3.0, pad: ui.Insets.all(0.0)
+            bg: .Some(ui.Color.srgb(190, 214, 220, 0.12)), hover_bg: .Some(ui.Color.srgb(190, 214, 220, 0.28))
+            border: .Some(edge), border_w: if open { 2.0 } else { 1.0 }
+        })
+        v.button_box("action", "File ${at + 1} of ${s.count}", .Fill, .Fill, glass, act(.Pick { at }))
+        v.row("overlay", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.all(1.0) }) { mut v =>
+            v.decorative()
+            let paper = v.style(ui.Style { bg: .Some(label), radius: 2.0 })
+            v.rect("label", ui.Box { w: .Fixed { pt: slides.strip.LABEL_W }, h: .Fill, style: paper })
+            v.col("specimen", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                if slides.strip.find(s.desk.strip, at) is .Some(t) && !t.image.is_none() {
+                    v.image("picture", slides.strip.size_on_slide(t, s.stage.scale), t.image)
+                }
+            }
+        }
+    }
+}
+
+// Draw the visible slides.
+fn draw_strip(s: State, slots: u64, mut v: ui.View<Msg>) {
+    let from = slides.strip.first(s.desk.strip, s.count, slots)
+    let look = v.style(plate(.Rounded, 8.0))
+    let pad = ui.Insets.all(slides.strip.TRAY_PAD)
+    v.row("strip", ui.Box { gap: slides.strip.SLIDE_GAP, style: look, pad, ..fixed(slides.strip.width_of(slots), slides.strip.TRAY_H) }) { mut v =>
+        for at in from..from + slots { draw_slide(s, at, mut v) }
+    }
+    v.on_input { move e => strip_reply(e) }
+}
+
+// ---------------------------------------------------------------- all controls
+
+// Draw the controls at the bottom of the window. src/controls.blood calculates the same places for the pointer.
+// A strip that `F` keeps visible does not move when the toolbar hides. The spacer holds its place.
+fn draw_panel(s: State, mut v: ui.View<Msg>) {
+    let slots = slides.strip.slots(s.stage, s.count)
+    let with_strip = slots > 0 && slides.controls.strip_shows(s.desk)
+    if !s.desk.shown && !with_strip { return }
+    let pad = ui.Insets { bottom: slides.controls.EDGE }
+    v.col("panel", ui.Box { h: .Fill, gap: slides.controls.GAP, align: .Center, justify: .End, pad }) { mut v =>
+        if with_strip { draw_strip(s, slots, mut v) }
+        if s.desk.shown {
+            draw_dock(s, mut v)
+        } else {
+            v.spacer("rest", .Fill, .Fixed { pt: slides.controls.DOCK_H })
+        }
+    }
+}

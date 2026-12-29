@@ -3,7 +3,7 @@
 // Related: src/browse.blood uses the list for the arrow keys. tests/folder_tests.blood tests this file.
 namespace slides.folder
 
-// The file name endings of pictures. src/picture.blood has the endings of videos.
+// The file name endings of pictures. The list skips all other files.
 // The second line has phone and web formats. The other lines have RAW files of cameras.
 const PICTURE_ENDINGS: [str; 45] = [
     "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "dib", "tif", "tiff", "ico"
@@ -13,8 +13,7 @@ const PICTURE_ENDINGS: [str; 45] = [
 ]
 
 // Report whether the program can show a file with this name.
-pub fn is_media(name: str) -> bool {
-    if slides.picture.is_video(name) { return true }
+pub fn is_picture(name: str) -> bool {
     let small = std.text.ascii_lower_str(std.path.extension_in(.Windows, name) ?? "")
     for known in PICTURE_ENDINGS { if known == small { return true } }
     false
@@ -138,7 +137,7 @@ pub fn sorted(names: [str]) -> Vec<str> {
 
 // ---------------------------------------------------------------- the list
 
-// The open folder. `names` has the media files in natural order. `at` is the place of the open file.
+// The open folder. `names` has the picture files in natural order. `at` is the place of the open file.
 // `dir` is empty when the user gave a file name without a folder.
 pub struct Folder {
     pub dir: str = ""
@@ -157,7 +156,7 @@ fn find_name(names: [str], name: str) -> Option<u64> {
 // The open file is always in the list, also when it is missing or has an unknown ending.
 pub fn folder_of(path: str, move names: Vec<str>) -> Folder {
     let own = std.path.file_name_in(.Windows, path) ?? path.clone()
-    names.retain { name => is_media(name) }
+    names.retain { name => is_picture(name) }
     if find_name(names, own).is_none() { names.push(own.clone()) }
     let list = sorted(names)
     let at = find_name(list, own) ?? 0

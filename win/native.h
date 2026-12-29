@@ -31,25 +31,12 @@ int32_t slides_wic_size(const uint8_t *path, size_t len, uint32_t *size, size_t 
 // Decode a picture file to `w` x `h` RGBA pixels in `out`. Return an HRESULT.
 int32_t slides_wic_decode(const uint8_t *path, size_t len, uint32_t w, uint32_t h, uint8_t *out, size_t out_len);
 
-// ---------------------------------------------------------------- video.c (Media Foundation)
+// ---------------------------------------------------------------- thumb.c (Windows thumbnails)
+// Only the thread of the film strip calls this function.
 
-// Open a video and start it. Return a handle, or 0 after a failure.
-uint64_t slides_video_open(const uint8_t *path, size_t len);
-
-// Read the state. `info` receives 3 values: width, height, and 1 while the video runs.
-// Return 1 when the size is known, 0 while the file loads, or a negative HRESULT.
-int32_t slides_video_poll(uint64_t video, uint32_t *info, size_t info_len);
-
-// Copy the current frame to `out` as `w` x `h` BGRA pixels.
-// Return 1 for a copy, 0 when there is no new frame, or a negative HRESULT.
-// `force` = 1 also copies a frame that is not new.
-int32_t slides_video_frame(uint64_t video, uint32_t w, uint32_t h, uint32_t force, uint8_t *out, size_t out_len);
-
-// Pause a video that runs. Start a video that is paused or at its end.
-void slides_video_toggle(uint64_t video);
-
-// Stop the video and release its memory. Do not use the handle again.
-void slides_video_close(uint64_t video);
+// Get the thumbnail of a picture as RGBA pixels. It has at most `w` x `h` pixels.
+// `out` needs `w` * `h` * 4 bytes. Write the real width and height to `size`. Return an HRESULT.
+int32_t slides_thumb(const uint8_t *path, size_t len, uint32_t w, uint32_t h, uint8_t *out, size_t out_len, uint32_t *size, size_t size_len);
 
 // ---------------------------------------------------------------- drop.c (drag and drop)
 

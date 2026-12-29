@@ -69,12 +69,14 @@ fn move_hand(mut s: State, hand: Hand) {
             s.hand_y = y
         }
         .Drag { x, y } => {
+            slides.controls.stir(mut s.desk, s.stage, s.count, x, y, std.perf.now_ns())
             s.cam = slides.view.pan(s.cam, s.src, s.stage, x - s.hand_x, y - s.hand_y)
             s.hand_x = x
             s.hand_y = y
         }
         .Release => {
             s.held = false
+            s.desk.since = std.perf.now_ns()
         }
     }
 }
@@ -105,12 +107,13 @@ pub struct Shelf {
     near: slides.neighbors.Near = slides.neighbors.Near {}
 }
 
-// Store the place in the folder and the window title.
+// Store the place in the folder and the window title. The film strip moves to the open file.
 fn place_in(folder: slides.folder.Folder, mut s: State) {
     s.at = folder.at
     s.want = folder.at
     s.count = folder.names.len()
     s.title = slides.folder.title_of(folder)
+    slides.strip.follow(mut s.desk.strip, folder.at)
 }
 
 // Use a photo that is already decoded. This does not read the disk.
@@ -119,14 +122,16 @@ fn open_photo(move photo: slides.neighbors.Photo, mut s: State) -> Media {
     Media { path: photo.path.clone(), head: photo.head, photo: .Some(move photo) }
 }
 
-// Close the open file and open the file at `folder.at`. The new file starts with a new state.
+// Close the open file and open the file at `folder.at`. The new file starts with a new state,
+// but the controls keep their state.
 // A failure becomes a message. The list stays, so the arrow keys still work.
 // The old photo goes to `near`, because it is a neighbor of the new file after one step.
 fn open_listed(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
     if std.mem.take(mut media.photo) is .Some(old) { shelf.near.held.push(move old) }
-    close_media(mut media, mut r)
+    media = Media {}
     clear_picture(mut r, mut s)
-    s = State { stage: s.stage }
+    let desk = std.mem.replace(mut s.desk, slides.controls.Desk {})
+    s = State { stage: s.stage, desk: move desk }
     let path = slides.folder.path_at(shelf.folder, shelf.folder.at)
     let ready = slides.neighbors.take(mut shelf.near, path, jobs, done)
     media = if move ready is .Some(photo) { open_photo(move photo, mut s) } else { open_media(path, mut s) }
