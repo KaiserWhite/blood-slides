@@ -119,14 +119,19 @@ static HRESULT start_video(Video *v, const uint8_t *path, size_t len) {
     return hr;
 }
 
+// Load Media Foundation at the first video and keep it until the program ends.
+// A stop and a new start for each video takes 0.2 seconds, and the user waits for it at each step
+// from a video to the next file. Windows releases everything at the end of the program.
+static BOOL start_media_foundation(void) {
+    static BOOL started;
+    if (!started) started = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL));
+    return started;
+}
+
 uint64_t slides_video_open(const uint8_t *path, size_t len) {
-    // MFStartup loads Media Foundation. Each success needs one MFShutdown (see slides_video_close).
-    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_FULL))) return 0;
+    if (!start_media_foundation()) return 0;
     Video *v = calloc(1, sizeof(Video));
-    if (!v) {
-        MFShutdown();
-        return 0;
-    }
+    if (!v) return 0;
     v->events.lpVtbl = &events_table;
     v->refs = 1;
     v->com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -221,6 +226,5 @@ void slides_video_close(uint64_t video) {
     if (v->canvas) IWICBitmap_Release(v->canvas);
     if (v->factory) IWICImagingFactory_Release(v->factory);
     IMFMediaEngineNotify_Release(&v->events);
-    MFShutdown();
     if (SUCCEEDED(com)) CoUninitialize();
 }

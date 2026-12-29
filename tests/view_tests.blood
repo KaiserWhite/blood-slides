@@ -78,3 +78,30 @@ test "reload for more detail, or for less detail in fit mode" {
     assert !must_reload(8, 2, false)
     assert !must_reload(2, 2, true)
 }
+
+test "100% shows one picture pixel on each device pixel" {
+    let start = settle(Camera {}, photo(), desk())
+    let full = actual_size(start, photo(), desk(), 640.0, 400.0)
+    assert !full.fit && near(full.zoom, 1.0) && near(full.x, -2360.0) && near(full.y, -1600.0)
+    let dense = Stage { scale: 2.0, ..desk() }
+    assert near(actual_size(settle(Camera {}, photo(), dense), photo(), dense, 0.0, 0.0).zoom, 0.5)
+    // A small picture is at 100% in fit mode.
+    let icon = Extent { w: 100.0, h: 50.0 }
+    assert actual_size(settle(Camera {}, icon, desk()), icon, desk(), 0.0, 0.0).fit
+}
+
+test "a double click changes between fit and 100%" {
+    let start = settle(Camera {}, photo(), desk())
+    let full = switch_size(start, photo(), desk(), 100.0, 100.0)
+    assert near(full.zoom, 1.0) && switch_size(full, photo(), desk(), 5.0, 5.0) == start
+}
+
+test "a drag moves a zoomed picture and stops at its edges" {
+    let full = actual_size(settle(Camera {}, photo(), desk()), photo(), desk(), 640.0, 400.0)
+    let moved = pan(full, photo(), desk(), -10.0, 20.0)
+    assert near(moved.x, full.x - 10.0) && near(moved.y, full.y + 20.0)
+    let far = pan(full, photo(), desk(), 90000.0, -90000.0)
+    assert near(far.x, 0.0) && near(far.y, -3200.0)
+    let start = settle(Camera {}, photo(), desk())
+    assert pan(start, photo(), desk(), 50.0, 50.0) == start
+}

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.0.3 (in progress, 2026-12-28)
+Purpose: open one file, then move through its folder with the keyboard. Show each photo and video upright.
+
+### Added
+- Folder list (`src/folder.blood`). Purpose: Left, Right, Home and End show the other files in the order of File Explorer. The list wraps. A dropped file makes its folder the new list.
+- Window title with the position, for example `img2.jpg (2 of 7)`.
+- Pan and zoom (`src/browse.blood`). Purpose: a left drag moves a zoomed picture. A double click changes between fit and 100%. `0` fits. `1` shows 100%.
+- Upright pictures (`src/orient.blood`). Purpose: apply all eight EXIF orientations of a JPEG. The parser never reads past the data.
+- Orientation of RAW and TIFF (`win/wic.c`). Purpose: the Windows codecs for these files do not turn the picture. The HEIF codec turns it, so the program does not turn a HEIC file again.
+- View turns. `R` turns right and `Shift+R` turns left. The file does not change.
+- Decode in advance (`src/neighbors.blood`). Purpose: a detailed 24 megapixel JPEG needed 235 ms for one step. A second thread now decodes the next and the previous file. One step then takes 8 ms.
+- `tests/browse_check.blood` and `tools/browse.mjs`. Purpose: check the keys, the mouse, the orientation, the step time and the memory in the real window. `npm test` does not run them.
+
+### Changed
+- Media Foundation starts at the first video and stays until the program ends. Purpose: the step from a video to a photo took 220 ms. It now takes 16 ms.
+- `src/native.blood` has two groups of C functions. Purpose: the second thread can call the picture codecs only.
+- `--probe-wic` also prints the orientation.
+
+### Checked
+- Windows already applies the rotation tag of a video. The program does not turn a video itself.
+
+### Known limits
+- Memory rises by about 40 MB in a folder that mixes videos and photos. It stops near 175 MB. Folders with only photos, or with only videos, do not show this. The cause is not known.
+- RAW was tested with a DNG file made for the test, not with a camera file.
+- The program does not read the orientation of PNG and WebP files.
+- The list does not change when another program adds or removes a file. Open the file again to read the folder again.
+- The first step after a fast key press can wait for the decode that runs at that time.
+- A file that another program deleted can still show once, from the picture that was decoded in advance. The delete command of job 1c must release that picture.
+
 ## 0.0.2 (in progress, 2026-12-28)
 Purpose: play videos, open HEIC and RAW, and open a file that the user drops on the window.
 

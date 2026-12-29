@@ -1,0 +1,78 @@
+// Tests for src/neighbors.blood: which files the helper decodes, and which photos stay in memory.
+// These tests use a real second thread and real files, but no window.
+namespace slides.neighbors
+
+fn desk() -> slides.view.Stage { slides.view.Stage { w: 1280.0, h: 800.0, scale: 1.0 } }
+
+fn list_of(names: [str], at: u64) -> slides.folder.Folder {
+    let own: Vec<str> = []
+    for n in names { own.push(n.clone()) }
+    slides.folder.Folder { dir: "C:\\p", names: move own, at }
+}
+
+test "the neighbors are the next and the previous file, but no video" {
+    assert around(list_of(["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 0)) == ["C:\\p\\b.jpg", "C:\\p\\d.jpg"]
+    assert around(list_of(["a.jpg", "b.mp4", "c.jpg"], 0)) == ["C:\\p\\c.jpg"]
+    assert around(list_of(["a.jpg", "b.jpg"], 0)) == ["C:\\p\\b.jpg"]
+    assert around(list_of(["a.jpg"], 0)).is_empty()
+    assert around(slides.folder.Folder {}).is_empty()
+}
+
+test "the decode size uses the upright picture" {
+    let stored = slides.view.Extent { w: 4000.0, h: 1000.0 }
+    assert fit_eighths(Header { stored }, desk()) == 4
+    // The same picture on its side is 4000 pixels high, so it becomes smaller in the window.
+    assert fit_eighths(Header { stored, pose: slides.orient.pose_of(6) }, desk()) == 2
+    assert fit_eighths(Header { stored: slides.view.Extent { w: 100.0, h: 100.0 } }, desk()) == 8
+}
+
+// Write five small photos and one damaged file.
+fn fill(dir: std.r#test.TempDir) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let pixels: Vec<u8> = Vec.filled(64 * 40 * 4, 200u8)
+    let photo = image.jpeg_encode(image.Image { w: 64, h: 40, pixels: move pixels }, 90)?
+    for name in ["1.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg"] { std.sys.Fs.write(dir.join(name)?, photo)? }
+    std.sys.Fs.write(dir.join("6.jpg")?, [1, 2, 3])?
+}
+
+test "the helper decodes two neighbors, and other photos leave the memory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, slides.native.Codec } {
+        let dir = std.r#test.TempDir.with_prefix("slides")?
+        defer dir.close_quiet()
+        fill(dir)?
+        let folder = slides.folder.open_folder(dir.join("2.jpg")?)
+        let near = Near {}
+        let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+        let done: std.sync.Channel<Photo> = std.sync.Channel.unbounded()
+        scope {
+            let helper = fork { work(jobs, done) }
+            follow(mut near, folder, desk(), jobs, done)
+            assert near.asked.len() == 2
+            // `take` waits for the helper, or gives nothing when the helper did not start this file.
+            let next = take(mut near, slides.folder.path_at(folder, 2), jobs, done)
+            if move next is .Some(photo) { assert photo.pixels.w == 64 && photo.eighths == 8 }
+            // Walk through the folder two times. At most two photos stay after each step.
+            for i in 0..12 {
+                folder.at = i % 6
+                let _ = take(mut near, slides.folder.path_at(folder, folder.at), jobs, done)
+                follow(mut near, folder, desk(), jobs, done)
+                assert near.held.len() + near.asked.len() <= 3 && near.held.len() <= 2
+            }
+            stop(jobs)
+            helper.join_ok()
+        }
+        jobs.release()
+        done.release()
+    }
+}
+
+test "a damaged file and a GIF give no photo" {
+    provide { std.sys.Host, std.tasks.PoolTasks, slides.native.Codec } {
+        let near = Near { held: [Photo { path: "bad.jpg" }] }
+        let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+        let done: std.sync.Channel<Photo> = std.sync.Channel.unbounded()
+        assert take(mut near, "bad.jpg", jobs, done).is_none()
+        assert near.held.is_empty()
+        jobs.release()
+        done.release()
+    }
+}

@@ -1,0 +1,208 @@
+// The files of one folder, in the order that File Explorer shows.
+// Only `open_folder` reads the disk. Every other function is pure, so a test can check it.
+// Related: src/browse.blood uses the list for the arrow keys. tests/folder_tests.blood tests this file.
+namespace slides.folder
+
+// The file name endings of pictures. src/picture.blood has the endings of videos.
+// The second line has phone and web formats. The other lines have RAW files of cameras.
+const PICTURE_ENDINGS: [str; 45] = [
+    "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "dib", "tif", "tiff", "ico"
+    "webp", "heic", "heif", "hif", "avif", "jxr", "wdp", "jxl"
+    "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori", "rw2", "raw", "rwl"
+    "raf", "pef", "ptx", "srw", "x3f", "3fr", "fff", "iiq", "erf", "kdc", "dcr", "mrw"
+]
+
+// Report whether the program can show a file with this name.
+pub fn is_media(name: str) -> bool {
+    if slides.picture.is_video(name) { return true }
+    let small = std.text.ascii_lower_str(std.path.extension_in(.Windows, name) ?? "")
+    for known in PICTURE_ENDINGS { if known == small { return true } }
+    false
+}
+
+// ---------------------------------------------------------------- natural order
+
+// A name becomes a list of numbers, its "key". Two keys compare from left to right.
+// Symbols come first, then digits, then letters. File Explorer uses the same order.
+const DIGIT_BASE: u64 = 1_000
+const LETTER_BASE: u64 = 1_000_000
+
+// The order of the symbols in File Explorer. `'` and `-` are not here, because it ignores them.
+const SYMBOLS: str = " !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>"
+
+// The plain letters for the characters U+00C0 to U+017F, so `é` sorts as `e`. `*` marks two symbols.
+const FOLD_START: u32 = 0xC0
+const FOLDED: str = "aaaaaaaceeeeiiiidnooooo*ouuuuytsaaaaaaaceeeeiiiidnooooo*ouuuuytyaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs"
+
+// Some letters stand for two letters, for example `ß` for `ss`. Give the second letter, or 0.
+fn second_letter(ch: u32) -> u32 {
+    match ch {
+        0xDF => 0x73
+        0xE6 | 0x153 => 0x65
+        0xFE => 0x68
+        0x133 => 0x6A
+        _ => 0
+    }
+}
+
+// Remove the accent of a small letter.
+fn plain_letter(ch: u32) -> u32 {
+    if ch < FOLD_START || ch >= FOLD_START + FOLDED.len().to_u32() { return ch }
+    FOLDED.byte((ch - FOLD_START).to_u64()).to_u32()
+}
+
+// Find the place of a symbol in the order, or give 0 when the character is not a symbol.
+fn symbol_rank(ch: u32) -> u64 {
+    if ch >= 128 { return 0 }
+    for i in 0..SYMBOLS.len() { if SYMBOLS.byte(i).to_u32() == ch { return i + 1 } }
+    0
+}
+
+fn is_digit(ch: u32) -> bool { ch >= 0x30 && ch <= 0x39 }
+
+// Add one character that is not a digit to the key.
+fn push_character(ch: u32, mut key: Vec<u64>) {
+    if ch == 0x27 || ch == 0x2D { return }
+    let plain = plain_letter(ch)
+    let rank = symbol_rank(plain)
+    key.push(if rank > 0 { rank } else { LETTER_BASE + plain.to_u64() })
+    let second = second_letter(ch)
+    if second != 0 { key.push(LETTER_BASE + second.to_u64()) }
+}
+
+// Add a whole number to the key: the count of its digits, each digit, then the leading zeros.
+// A longer number is larger. For equal numbers, File Explorer puts more leading zeros first.
+fn push_number(digits: Vec<u32>, mut key: Vec<u64>) {
+    if digits.is_empty() { return }
+    let zeros: u64 = 0
+    while zeros < digits.len() && digits[zeros] == 0x30 { zeros += 1 }
+    key.push(DIGIT_BASE + digits.len() - zeros)
+    for i in zeros..digits.len() { key.push(digits[i].to_u64()) }
+    key.push(LETTER_BASE - zeros)
+}
+
+// Make the key of a name. Capital letters and small letters have the same key.
+pub fn sort_key(name: str) -> Vec<u64> {
+    let key: Vec<u64> = []
+    let digits: Vec<u32> = []
+    let small = std.text.lower(name)
+    for ch in small.chars() {
+        let code: u32 = ch
+        if is_digit(code) {
+            digits.push(code)
+        } else {
+            push_number(digits, mut key)
+            digits.clear()
+            push_character(code, mut key)
+        }
+    }
+    push_number(digits, mut key)
+    key
+}
+
+// Compare two lists of numbers from left to right. A list that ends first is smaller.
+fn compare_keys(a: [u64], b: [u64]) -> Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] != b[i] { return a[i].cmp(b[i]) }
+    }
+    a.len().cmp(b.len())
+}
+
+// Compare two names with equal keys, for example `ete` and `été`. The shorter text comes first.
+// This keeps the order the same each time.
+fn compare_text(a: str, b: str) -> Ordering {
+    if a.len() != b.len() { return a.len().cmp(b.len()) }
+    a.cmp(b)
+}
+
+// A name together with its key. `sorted` makes each key once, because a folder can have many files.
+pub struct Entry { name: str, key: Vec<u64> }
+
+pub fn entry_of(name: str) -> Entry { Entry { name: name.clone(), key: sort_key(name) } }
+
+// Compare two file names in natural order: `img2` comes before `img10`.
+pub fn compare_entries(a: Entry, b: Entry) -> Ordering {
+    let by_key = compare_keys(a.key, b.key)
+    if by_key is .Equal { compare_text(a.name, b.name) } else { by_key }
+}
+
+// Put names in natural order.
+pub fn sorted(names: [str]) -> Vec<str> {
+    let entries: Vec<Entry> = []
+    for name in names { entries.push(entry_of(name)) }
+    entries.sort_by({ (a: Entry, b: Entry) -> Ordering => compare_entries(a, b) })
+    let out: Vec<str> = []
+    for entry in move entries { out.push(entry.name.clone()) }
+    out
+}
+
+// ---------------------------------------------------------------- the list
+
+// The open folder. `names` has the media files in natural order. `at` is the place of the open file.
+// `dir` is empty when the user gave a file name without a folder.
+pub struct Folder {
+    pub dir: str = ""
+    pub names: Vec<str> = []
+    pub at: u64 = 0
+}
+
+// Find a name in the list. Windows does not see a difference between `A.jpg` and `a.JPG`.
+fn find_name(names: [str], name: str) -> Option<u64> {
+    let small = std.text.lower(name)
+    for i in 0..names.len() { if std.text.lower(names[i]) == small { return .Some(i) } }
+    .None
+}
+
+// Build the list for the file `path` from the names in its folder.
+// The open file is always in the list, also when it is missing or has an unknown ending.
+pub fn folder_of(path: str, move names: Vec<str>) -> Folder {
+    let own = std.path.file_name_in(.Windows, path) ?? path.clone()
+    names.retain { name => is_media(name) }
+    if find_name(names, own).is_none() { names.push(own.clone()) }
+    let list = sorted(names)
+    let at = find_name(list, own) ?? 0
+    Folder { dir: std.path.parent_in(.Windows, path) ?? "", names: move list, at }
+}
+
+// Read the folder of the file `path`. A folder that Windows cannot list gives a list of one file.
+// A link to a file counts as a file. A hidden file stays out of the list, as in File Explorer.
+pub fn open_folder(path: str) -> Folder needs { std.sys.Fs } {
+    if path.is_empty() { return Folder {} }
+    let dir = std.path.parent_in(.Windows, path) ?? ""
+    let names: Vec<str> = []
+    let found = try std.sys.Fs.list(if dir.is_empty() { "." } else { dir })
+    if move found is .Ok(entries) {
+        for entry in entries {
+            if entry.kind != .Dir && !entry.hidden { names.push(entry.name.clone()) }
+        }
+    }
+    folder_of(path, move names)
+}
+
+// Give the full path of one file in the list.
+pub fn path_at(folder: Folder, at: u64) -> str {
+    std.path.join_in(.Windows, folder.dir, folder.names[at])
+}
+
+// ---------------------------------------------------------------- steps
+
+// The ways to move through the list.
+@derive(Copy, Eq, Show)
+pub enum Step { Previous, Next, First, Last }
+
+// Find the next place in a list of `count` files. The list wraps at both ends.
+pub fn step_from(at: u64, count: u64, step: Step) -> u64 {
+    if count == 0 { return 0 }
+    match step {
+        .Previous => (at + count - 1) % count
+        .Next => (at + 1) % count
+        .First => 0
+        .Last => count - 1
+    }
+}
+
+// Make the window title, for example `img2.jpg (2 of 7)`.
+pub fn title_of(folder: Folder) -> str {
+    if folder.names.is_empty() { return "Blood-slides" }
+    "${folder.names[folder.at]} (${folder.at + 1} of ${folder.names.len()})"
+}

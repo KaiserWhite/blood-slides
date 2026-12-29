@@ -48,16 +48,40 @@ static HRESULT open_picture(const uint8_t *path, size_t len, Picture *p) {
     return hr;
 }
 
-// ---------------------------------------------------------------- size
+// ---------------------------------------------------------------- size and orientation
+
+// Report whether the codec already turns the picture. The HEIF codec of Windows does this.
+// The RAW codec and the TIFF codec of Windows give the pixels as the camera stored them.
+static BOOL codec_turns(const Picture *p) {
+    GUID kind;
+    if (FAILED(IWICBitmapDecoder_GetContainerFormat(p->decoder, &kind))) return FALSE;
+    return IsEqualGUID(&kind, &GUID_ContainerFormatHeif);
+}
+
+// Read the orientation that the program must still apply: 1 to 8, as in EXIF. 1 means "upright".
+// A file without the tag is upright.
+static UINT orientation_left(const Picture *p) {
+    IWICMetadataQueryReader *reader = NULL;
+    PROPVARIANT value;
+    UINT found = 1;
+    if (codec_turns(p) || FAILED(IWICBitmapFrameDecode_GetMetadataQueryReader(p->frame, &reader))) return 1;
+    PropVariantInit(&value);
+    HRESULT hr = IWICMetadataQueryReader_GetMetadataByName(reader, L"System.Photo.Orientation", &value);
+    if (SUCCEEDED(hr) && value.vt == VT_UI2 && value.uiVal >= 1 && value.uiVal <= 8) found = value.uiVal;
+    PropVariantClear(&value);
+    IWICMetadataQueryReader_Release(reader);
+    return found;
+}
 
 int32_t slides_wic_size(const uint8_t *path, size_t len, uint32_t *size, size_t size_len) {
-    if (size_len < 2) return E_INVALIDARG;
+    if (size_len < 3) return E_INVALIDARG;
     Picture p;
     UINT w = 0, h = 0;
     HRESULT hr = open_picture(path, len, &p);
     if (SUCCEEDED(hr)) hr = IWICBitmapFrameDecode_GetSize(p.frame, &w, &h);
     size[0] = w;
     size[1] = h;
+    size[2] = SUCCEEDED(hr) ? orientation_left(&p) : 1;
     close_picture(&p);
     return hr;
 }

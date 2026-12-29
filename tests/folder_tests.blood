@@ -1,0 +1,76 @@
+// Tests for src/folder.blood: the natural order, the file list and the steps.
+// The order was compared with the Windows function `StrCmpLogicalW`, which File Explorer uses.
+namespace slides.folder
+
+fn compare(a: str, b: str) -> Ordering { compare_entries(entry_of(a), entry_of(b)) }
+
+fn before(a: str, b: str) -> bool { compare(a, b) is .Less && compare(b, a) is .Greater }
+
+test "numbers sort by value" {
+    assert before("img2", "img10")
+    assert before("a1b2", "a1b10")
+    assert before("img9.jpg", "img10.jpg")
+    assert before("99999999999999999999998", "99999999999999999999999")
+    assert before("img01", "img1") && before("img001", "img01")
+    assert before("img01b", "img1a")
+}
+
+test "symbols come before digits, and digits come before letters" {
+    assert before("a.jpg", "a1.jpg") && before("a (2).jpg", "a.jpg")
+    assert before("img_1", "img1") && before("img(1)", "img1")
+    assert before("1", "a") && before("+a", "1") && before("~a", "a")
+    assert before("(a)", "_a") && before("#a", "_a") && before("_a", "1")
+}
+
+test "an apostrophe and a hyphen count only when all else is equal" {
+    assert before("a-b", "ac") && before("ab", "a-b") && before("ab", "a'b")
+}
+
+test "capital letters and accents do not change the place" {
+    assert before("img1", "IMG2") && before("IMG1", "img2")
+    assert before("été", "img1") && before("été", "etf") && before("ete", "été")
+    assert before("ñ", "o") && before("n", "ñ") && before("ø", "p")
+    assert before("ß", "st") && before("æ", "af") && before("z", "я")
+    assert compare("same.jpg", "same.jpg") is .Equal
+}
+
+test "the letter table covers U+00C0 to U+017F" {
+    assert FOLDED.len() == 0x180 - 0xC0
+    assert plain_letter(0xE9) == 0x65 && plain_letter(0x17F) == 0x73 && plain_letter(0x180) == 0x180
+}
+
+test "the list has the media files in order" {
+    let names: Vec<str> = ["img10.jpg", "notes.txt", "img4.mp4", "été.png", "IMG2.JPG", "img1.jpg", "readme"]
+    let folder = folder_of("C:\\pics\\img2.jpg", move names)
+    assert folder.names == ["été.png", "img1.jpg", "IMG2.JPG", "img4.mp4", "img10.jpg"]
+    assert folder.at == 2
+    assert title_of(folder) == "IMG2.JPG (3 of 5)"
+    assert path_at(folder, 3) == "C:\\pics\\img4.mp4"
+}
+
+test "the open file is in the list when it is missing or has an unknown ending" {
+    let folder = folder_of("C:\\pics\\b.dat", ["a.jpg", "c.jpg"])
+    assert folder.names == ["a.jpg", "b.dat", "c.jpg"] && folder.at == 1
+    let alone = folder_of("photo.jpg", [])
+    assert title_of(alone) == "photo.jpg (1 of 1)" && path_at(alone, 0) == "photo.jpg"
+    assert title_of(Folder {}) == "Blood-slides"
+}
+
+test "the steps wrap at both ends" {
+    assert step_from(6, 7, .Next) == 0 && step_from(0, 7, .Previous) == 6
+    assert step_from(2, 7, .Next) == 3 && step_from(2, 7, .Previous) == 1
+    assert step_from(3, 7, .First) == 0 && step_from(3, 7, .Last) == 6
+    assert step_from(0, 1, .Next) == 0 && step_from(0, 0, .Last) == 0
+}
+
+test "a folder on the disk gives files, but no folders" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("slides")?
+        defer dir.close_quiet()
+        for name in ["b2.jpg", "b10.jpg", "text.txt"] { std.sys.Fs.write(dir.join(name)?, [1, 2, 3])? }
+        std.sys.Fs.make_dir_all(dir.join("sub.jpg")?)?
+        let folder = open_folder(dir.join("b10.jpg")?)
+        assert folder.names == ["b2.jpg", "b10.jpg"] && folder.at == 1
+        assert open_folder(dir.join("no folder/x.jpg")?).names == ["x.jpg"]
+    }
+}

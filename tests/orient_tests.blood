@@ -1,0 +1,121 @@
+// Tests for src/orient.blood: the EXIF tag, the poses and the pixels.
+namespace slides.orient
+
+// The start of a JPEG file with an EXIF part. `little` chooses the byte order of the EXIF part.
+fn jpeg_with(orientation: u8, little: bool) -> Vec<u8> {
+    let out: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xE1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0]
+    let tiff: Vec<u8> = if little {
+        [0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0]
+    } else {
+        [0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0]
+    }
+    for b in tiff { out.push(b) }
+    out.push(0xFF)
+    out.push(0xDA)
+    out
+}
+
+test "the parser reads all eight orientations in both byte orders" {
+    for n in 1..=8 {
+        assert jpeg_orientation(jpeg_with(n.to_u8(), true)) == n.to_u32()
+        assert jpeg_orientation(jpeg_with(n.to_u8(), false)) == n.to_u32()
+    }
+}
+
+test "a value outside 1 to 8 means upright" {
+    assert jpeg_orientation(jpeg_with(0, true)) == 1
+    assert jpeg_orientation(jpeg_with(9, true)) == 1
+    assert jpeg_orientation([]) == 1
+    assert jpeg_orientation([0x89, 0x50, 0x4E, 0x47]) == 1
+}
+
+// A read past the data stops the test program, so these tests also prove that no such read occurs.
+test "a file that ends early never gives a wrong read" {
+    for little in [true, false] {
+        let whole = jpeg_with(6, little)
+        for size in 0..whole.len() {
+            let found = jpeg_orientation(whole.view_of()[0..size])
+            assert found == 1 || found == 6
+        }
+    }
+}
+
+test "a damaged byte never gives a wrong read" {
+    for little in [true, false] {
+        let whole = jpeg_with(6, little)
+        for at in 0..whole.len() {
+            for value in 0..256 {
+                let bad = whole.clone()
+                bad[at] = value.to_u8()
+                let found = jpeg_orientation(bad)
+                assert found >= 1 && found <= 8
+            }
+        }
+    }
+}
+
+test "a table at the largest place and with the largest count is safe" {
+    let bad = jpeg_with(6, true)
+    for i in 22..26 { bad[i] = 0xFF }
+    assert jpeg_orientation(bad) == 1
+    let long = jpeg_with(6, true)
+    // Break the tag, then claim 65535 entries.
+    long[26] = 0xFF
+    long[27] = 0xFF
+    long[28] = 0
+    assert jpeg_orientation(long) == 1
+}
+
+// ---------------------------------------------------------------- pixels
+
+// Make a picture from one number for each pixel. The four bytes of a pixel differ.
+fn pixels_of(cells: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in cells { for part in 0..4 { out.push(c * 10 + part.to_u8()) } }
+    out
+}
+
+// The picture of these tests is upright:   1 2 3
+//                                          4 5 6
+// Each EXIF orientation stores it in a different way. These are the stored pixels.
+fn stored_as(orientation: u32) -> Vec<u8> {
+    match orientation {
+        2 => [3, 2, 1, 6, 5, 4]
+        3 => [6, 5, 4, 3, 2, 1]
+        4 => [4, 5, 6, 1, 2, 3]
+        5 => [1, 4, 2, 5, 3, 6]
+        6 => [3, 6, 2, 5, 1, 4]
+        7 => [6, 3, 5, 2, 4, 1]
+        8 => [4, 1, 5, 2, 6, 3]
+        _ => [1, 2, 3, 4, 5, 6]
+    }
+}
+
+test "each orientation gives the upright picture" {
+    for n in 1..=8 {
+        let (w, h): (u32, u32) = if n >= 5 { (2, 3) } else { (3, 2) }
+        let up = turn_pixels(pixels_of(stored_as(n.to_u32())), w, h, pose_of(n.to_u32()))
+        assert up.w == 3 && up.h == 2
+        assert up.pixels == pixels_of([1, 2, 3, 4, 5, 6])
+    }
+}
+
+test "a picture larger than one block turns correctly" {
+    let (w, h): (u32, u32) = (150, 70)
+    let cells: Vec<u8> = []
+    for i in 0..150 * 70 { cells.push((i % 251).to_u8()) }
+    let source: Vec<u8> = []
+    for c in cells { for _i in 0..4 { source.push(c) } }
+    let right = turn_pixels(source, w, h, Pose { turns: 1 })
+    // The top left pixel moves to the top right corner.
+    assert right.w == 70 && right.h == 150 && right.pixels[69 * 4] == cells[0]
+    let back = turn_pixels(right.pixels, right.w, right.h, Pose { turns: 3 })
+    assert back.pixels == source
+}
+
+test "turns of the user add to the orientation" {
+    assert turned(pose_of(6), 3) == Pose {}
+    assert turned(pose_of(5), 2) == pose_of(7)
+    let size = slides.view.Extent { w: 600.0, h: 400.0 }
+    assert turned_size(size, pose_of(8)).w == 400.0 && turned_size(size, pose_of(3)).w == 600.0
+}

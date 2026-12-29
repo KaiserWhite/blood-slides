@@ -1,0 +1,191 @@
+// Still pictures: read the header, decode, and decode the next and the previous file in advance.
+// A large photo needs about a quarter of a second. A second thread, the "helper", does this work
+// while the user looks at the current picture. Then an arrow key shows the next picture at once.
+// Related: src/main.blood starts the helper. src/browse.blood asks for photos.
+// tests/neighbors_tests.blood tests this file.
+namespace slides.neighbors
+
+// ---------------------------------------------------------------- read and decode
+
+// What the program must know about a picture before it decodes the pixels.
+// `wic` is true when the Windows codecs must decode the file. `moving` is true for a GIF.
+// `stored` is the size in the file. `pose` makes the stored pixels upright.
+@derive(Copy)
+pub struct Header {
+    pub wic: bool = false
+    pub moving: bool = false
+    pub stored: slides.view.Extent = slides.view.Extent {}
+    pub pose: slides.orient.Pose = slides.orient.Pose {}
+}
+
+fn extent(w: u32, h: u32) -> slides.view.Extent { slides.view.Extent { w: w.to_f32(), h: h.to_f32() } }
+
+// Read the header through the Windows codecs, for example for HEIC or RAW.
+// The size limit is the same as for other pictures.
+fn wic_header(path: str) -> Header needs { slides.native.Codec } fails { image.Error } {
+    let size = slides.native.wic_size(path)
+    if size.code < 0 { fail slides.native.error_of(size.code) }
+    if size.w.to_u64() * size.h.to_u64() > slides.picture.limits().max_pixels {
+        fail image.Error.PixelLimit { w: size.w, h: size.h }
+    }
+    Header { wic: true, stored: extent(size.w, size.h), pose: slides.orient.pose_of(size.orientation) }
+}
+
+// Read the header of a picture. `bytes` is the content of the file.
+// The `image` package does not know each kind of file. Windows can have a codec for the others.
+pub fn read_header(path: str, bytes: [u8]) -> Header needs { slides.native.Codec } fails { image.Error } {
+    let head = try { image.inspect(bytes, slides.picture.limits())? } catch {
+        image.Error.Unsupported => return wic_header(path)?
+        e => fail e
+    }
+    let tag = if head.format == .Jpeg { slides.orient.jpeg_orientation(bytes) } else { 1 }
+    Header { moving: head.format == .Gif, stored: extent(head.w, head.h), pose: slides.orient.pose_of(tag) }
+}
+
+// Decode a picture at `eighths`/8 of its size, with the Windows codecs or the `image` package.
+fn decode_bytes(path: str, bytes: [u8], head: Header, eighths: u32) -> image.Image needs { slides.native.Codec } fails { image.Error } {
+    if !head.wic { return slides.picture.decode_still(bytes, eighths)? }
+    let w = slides.picture.reduced(head.stored.w.to_u32(), eighths)
+    let h = slides.picture.reduced(head.stored.h.to_u32(), eighths)
+    slides.native.wic_decode(path, w, h)?
+}
+
+// Read and decode a picture file. The Windows codecs read the file themselves.
+pub fn decode_file(path: str, head: Header, eighths: u32) -> image.Image needs { std.sys.Fs, slides.native.Codec } fails { std.sys.IoError, image.Error } {
+    if head.wic { return decode_bytes(path, [], head, eighths)? }
+    decode_bytes(path, std.sys.Fs.read(path)?, head, eighths)?
+}
+
+// ---------------------------------------------------------------- the helper thread
+
+// A decoded picture. `pixels` have the direction of the file, before any turn.
+// `eighths` is the decode size. It is 0 for a file that the helper does not decode: a GIF or a
+// damaged file. The main thread opens such a file itself and shows the message.
+pub struct Photo {
+    pub path: str
+    pub head: Header = Header {}
+    pub eighths: u32 = 0
+    pub pixels: image.Image = image.Image { w: 0, h: 0, pixels: [] }
+}
+
+// One request to the helper: decode this file for a window of this size.
+pub struct Job { pub path: str, pub stage: slides.view.Stage }
+
+// Two queues connect the main thread and the helper: `jobs` has the requests, `done` has the photos.
+// Both threads use the same queues. They have no size limit, but `follow` asks for two files at most.
+
+// Find the decode size that a fitted picture needs in this window.
+pub fn fit_eighths(head: Header, stage: slides.view.Stage) -> u32 {
+    let src = slides.orient.turned_size(head.stored, head.pose)
+    slides.view.eighths_for(slides.view.fit_zoom(src, stage), stage.scale)
+}
+
+// Decode one file for the window size in the request.
+fn load(job: Job) -> Photo needs { std.sys.Fs, slides.native.Codec } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read(job.path)?
+    let head = read_header(job.path, bytes)?
+    if head.moving { return Photo { path: job.path.clone() } }
+    let eighths = fit_eighths(head, job.stage)
+    Photo { path: job.path.clone(), head, eighths, pixels: decode_bytes(job.path, bytes, head, eighths)? }
+}
+
+// The work of the helper: take a request, decode, give the photo back. It ends when the main thread
+// closes the queue of requests. After a failure the photo is empty, and the main thread shows the message.
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Photo>) needs { std.sys.Fs, slides.native.Codec } {
+    while (try jobs.recv()) is .Ok(job) {
+        let photo = try { load(job)? } catch {
+            std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Photo { path: job.path.clone() }
+        }
+        let _ = done.send(move photo)
+    }
+}
+
+// Stop the helper. It finishes the file that it decodes now. It does not start the other requests.
+pub fn stop(jobs: std.sync.Channel<Job>) {
+    while jobs.try_recv() is .Ok(_) { }
+    jobs.close()
+}
+
+// ---------------------------------------------------------------- the two neighbors
+
+// The decoded neighbors, at most two after each `follow`. `asked` has the files that the helper
+// still must give back. src/main.blood holds the current photo in `Media.photo`.
+pub struct Near {
+    pub held: Vec<Photo> = []
+    pub asked: Vec<str> = []
+}
+
+// Remove one path from the list of open requests.
+fn forget(mut near: Near, path: str) { near.asked.retain { p => p != path } }
+
+// Accept one photo from the helper.
+fn accept(mut near: Near, move photo: Photo) {
+    forget(mut near, photo.path)
+    near.held.push(move photo)
+}
+
+// Accept each photo that is ready. This does not wait.
+fn collect(mut near: Near, done: std.sync.Channel<Photo>) {
+    while done.try_recv() is .Ok(photo) { accept(mut near, move photo) }
+}
+
+// Take back the requests that the helper did not start.
+fn withdraw(mut near: Near, jobs: std.sync.Channel<Job>) {
+    while jobs.try_recv() is .Ok(job) { forget(mut near, job.path) }
+}
+
+// Take a photo out of the held photos.
+fn pick(mut near: Near, path: str) -> Option<Photo> {
+    for i in 0..near.held.len() {
+        if near.held[i].path == path { return (try near.held.remove(i)).ok() }
+    }
+    .None
+}
+
+// Get the photo of the file that the user wants now. When the helper already works on this file,
+// wait for it, because a second decode takes longer. Give nothing when the file has no photo.
+pub fn take(mut near: Near, path: str, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Photo>) -> Option<Photo> {
+    withdraw(mut near, jobs)
+    collect(mut near, done)
+    while near.asked.contains(path) {
+        let given = try done.recv()
+        let .Ok(photo) = move given else { break }
+        accept(mut near, move photo)
+    }
+    let .Some(photo) = pick(mut near, path) else { return .None }
+    if photo.eighths == 0 { .None } else { .Some(move photo) }
+}
+
+// List the files that the program decodes in advance: the next file, then the previous file.
+// A video is not in the list, because Windows opens it fast and it needs much memory.
+pub fn around(folder: slides.folder.Folder) -> Vec<str> {
+    let out: Vec<str> = []
+    let count = folder.names.len()
+    for step in [slides.folder.Step.Next, slides.folder.Step.Previous] {
+        let at = slides.folder.step_from(folder.at, count, step)
+        if at == folder.at { continue }
+        let path = slides.folder.path_at(folder, at)
+        if !slides.picture.is_video(path) && !out.contains(path) { out.push(move path) }
+    }
+    out
+}
+
+// Report whether a held photo is good for this window. A larger window needs more detail.
+fn is_good(photo: Photo, stage: slides.view.Stage) -> bool {
+    photo.eighths == 0 || photo.eighths == fit_eighths(photo.head, stage)
+}
+
+// Keep the two neighbors of the open file and release all other photos. Ask the helper for a
+// neighbor that is missing. The main loop calls this after each turn, so it must be fast.
+pub fn follow(mut near: Near, folder: slides.folder.Folder, stage: slides.view.Stage, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Photo>) {
+    if stage.w <= 0.0 || stage.h <= 0.0 { return }
+    collect(mut near, done)
+    let wanted = around(folder)
+    near.held.retain { photo => wanted.contains(photo.path) && is_good(photo, stage) }
+    for path in wanted {
+        let known = near.asked.contains(path) || near.held.any { photo => photo.path == path }
+        if known { continue }
+        near.asked.push(path.clone())
+        let _ = jobs.send(Job { path: path.clone(), stage })
+    }
+}

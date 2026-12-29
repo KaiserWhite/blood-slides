@@ -3,11 +3,16 @@
 // Change win/native.h, this file and package.blood together.
 namespace slides.native
 
-// The C functions. A function that needs `Win` can call Windows. `main` provides it.
-pub extern service Win {
-    fn print(text: [u8]) = "slides_print";
+// The picture codecs. Each call makes its own Windows objects and shares no data, so two threads can
+// call these functions at the same time. `shareable` tells this to Blood. src/neighbors.blood uses it.
+pub shareable extern service Codec {
     fn wic_size(path: [u8], mut size: [u32]) -> i32 = "slides_wic_size";
     fn wic_decode(path: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "slides_wic_decode";
+}
+
+// The other C functions. Only the thread of the window can call them.
+pub extern service Win {
+    fn print(text: [u8]) = "slides_print";
     fn video_open(path: [u8]) -> u64 = "slides_video_open";
     fn video_poll(video: u64, mut info: [u32]) -> i32 = "slides_video_poll";
     fn video_frame(video: u64, w: u32, h: u32, force: u32, mut out: [u8]) -> i32 = "slides_video_frame";
@@ -16,6 +21,9 @@ pub extern service Win {
     fn drop_accept() -> i32 = "slides_drop_accept";
     fn drop_take(mut out: [u8]) -> u64 = "slides_drop_take";
 }
+
+// Both groups together. `main` provides them.
+pub bundle Native = { Win, Codec }
 
 // ---------------------------------------------------------------- errors
 
@@ -47,21 +55,22 @@ pub fn error_of(code: i32) -> image.Error {
 
 // ---------------------------------------------------------------- pictures
 
-// The size of a picture, or the Windows result code after a failure.
+// The stored size of a picture, or the Windows result code after a failure.
+// `orientation` is the EXIF orientation that the program must still apply (see src/orient.blood).
 @derive(Copy)
-pub struct WicSize { pub code: i32, pub w: u32, pub h: u32 }
+pub struct WicSize { pub code: i32, pub w: u32, pub h: u32, pub orientation: u32 }
 
-// Read the size of a picture file through the Windows codecs.
-pub fn wic_size(path: str) -> WicSize needs { Win } {
-    let size: Vec<u32> = [0, 0]
-    let code = Win.wic_size(std.bytes.of_str(path), mut size)
-    WicSize { code, w: size[0], h: size[1] }
+// Read the size and the orientation of a picture file through the Windows codecs.
+pub fn wic_size(path: str) -> WicSize needs { Codec } {
+    let size: Vec<u32> = [0, 0, 1]
+    let code = Codec.wic_size(std.bytes.of_str(path), mut size)
+    WicSize { code, w: size[0], h: size[1], orientation: size[2] }
 }
 
 // Decode a picture file at `w` x `h` through the Windows codecs.
-pub fn wic_decode(path: str, w: u32, h: u32) -> image.Image needs { Win } fails { image.Error } {
+pub fn wic_decode(path: str, w: u32, h: u32) -> image.Image needs { Codec } fails { image.Error } {
     let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
-    let code = Win.wic_decode(std.bytes.of_str(path), w, h, mut pixels)
+    let code = Codec.wic_decode(std.bytes.of_str(path), w, h, mut pixels)
     if code < 0 { fail error_of(code) }
     image.Image { w, h, pixels: move pixels }
 }

@@ -1,0 +1,145 @@
+// Move through the folder, and look at the picture: arrow keys, mouse drag, zoom keys and turns.
+// This file belongs to the same namespace as src/main.blood, which has `State`, `Media` and the main loop.
+// Related: src/folder.blood has the file list. src/view.blood has the zoom and pan math.
+namespace slides.main
+
+// ---------------------------------------------------------------- input
+
+// What the hand of the user does with the left mouse button. The positions are window points.
+// `twice` is true for the second press of a double click.
+@derive(Copy)
+pub enum Hand {
+    Grab { x: f32, y: f32, twice: bool }
+    Drag { x: f32, y: f32 }
+    Release
+}
+
+// A change of the view that does not need the mouse. `count` is the number of turns to the right.
+@derive(Copy)
+pub enum Look {
+    Fit
+    Actual
+    Turn { count: u32 }
+}
+
+// Change a mouse event into a message. `held` is true while the user drags.
+// `.Send` for the press also captures the mouse, so the drag continues outside the window.
+// `.Pass` gives all other events, for example keys, back to `pkg/ui`.
+fn hand_reply(e: ui.InputEvent, held: bool) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button, clicks } if button == .Left => {
+            .Send(Msg.Hold { hand: .Grab { x: e.x, y: e.y, twice: clicks % 2 == 0 } })
+        }
+        .Move if held => .Send(Msg.Hold { hand: .Drag { x: e.x, y: e.y } })
+        .Up { .. } | .Cancel if held => .Send(Msg.Hold { hand: .Release })
+        _ => .Pass
+    }
+}
+
+// Bind one letter or digit. Shift is part of the character: `R` is `r` with Shift.
+fn bind_letter(mut v: ui.View<Msg>, ch: u32, shift: bool, look: Look) {
+    v.key(ui.KeyIn.Char { ch }, ui.Mods { shift }, Msg.Look { look })
+}
+
+// Bind the keys for the folder and the view.
+// Caps Lock exchanges `r` and `R`, so each turn has two bindings. Only the Shift key decides.
+fn bind_keys(mut v: ui.View<Msg>) {
+    v.key(.Left, ui.Mods {}, Msg.Go { step: .Previous })
+    v.key(.Right, ui.Mods {}, Msg.Go { step: .Next })
+    v.key(.Home, ui.Mods {}, Msg.Go { step: .First })
+    v.key(.End, ui.Mods {}, Msg.Go { step: .Last })
+    let (small, large): (u32, u32) = (0x72, 0x52)
+    for ch in [small, large] {
+        bind_letter(mut v, ch, false, .Turn { count: 1 })
+        bind_letter(mut v, ch, true, .Turn { count: 3 })
+    }
+    bind_letter(mut v, 0x30, false, .Fit)
+    bind_letter(mut v, 0x31, false, .Actual)
+}
+
+// ---------------------------------------------------------------- update
+
+// Move the picture with the mouse. A double click changes between fit and 100%.
+fn move_hand(mut s: State, hand: Hand) {
+    match hand {
+        .Grab { x, y, twice } => {
+            if twice { s.cam = slides.view.switch_size(s.cam, s.src, s.stage, x, y) }
+            s.held = true
+            s.hand_x = x
+            s.hand_y = y
+        }
+        .Drag { x, y } => {
+            s.cam = slides.view.pan(s.cam, s.src, s.stage, x - s.hand_x, y - s.hand_y)
+            s.hand_x = x
+            s.hand_y = y
+        }
+        .Release => {
+            s.held = false
+        }
+    }
+}
+
+// Fit the picture, show it at 100%, or turn it. A turned picture starts fitted again.
+// `refresh` sees the new value of `turns` and turns the pixels.
+fn change_look(mut s: State, look: Look) {
+    match look {
+        .Fit => {
+            s.cam = slides.view.settle(slides.view.Camera {}, s.src, s.stage)
+        }
+        .Actual => {
+            s.cam = slides.view.actual_size(s.cam, s.src, s.stage, s.stage.w / 2.0, s.stage.h / 2.0)
+        }
+        .Turn { count } => {
+            s.turns = (s.turns + count) % 4
+            s.src = slides.orient.turned_size(s.src, slides.orient.Pose { turns: count })
+            s.cam = slides.view.settle(slides.view.Camera {}, s.src, s.stage)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- open another file
+
+// The files around the open file: the list of the folder and the photos that are decoded in advance.
+pub struct Shelf {
+    folder: slides.folder.Folder = slides.folder.Folder {}
+    near: slides.neighbors.Near = slides.neighbors.Near {}
+}
+
+// Store the place in the folder and the window title.
+fn place_in(folder: slides.folder.Folder, mut s: State) {
+    s.at = folder.at
+    s.want = folder.at
+    s.count = folder.names.len()
+    s.title = slides.folder.title_of(folder)
+}
+
+// Use a photo that is already decoded. This does not read the disk.
+fn open_photo(move photo: slides.neighbors.Photo, mut s: State) -> Media {
+    s.src = slides.orient.turned_size(photo.head.stored, photo.head.pose)
+    Media { path: photo.path.clone(), head: photo.head, photo: .Some(move photo) }
+}
+
+// Close the open file and open the file at `folder.at`. The new file starts with a new state.
+// A failure becomes a message. The list stays, so the arrow keys still work.
+// The old photo goes to `near`, because it is a neighbor of the new file after one step.
+fn open_listed(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    if std.mem.take(mut media.photo) is .Some(old) { shelf.near.held.push(move old) }
+    close_media(mut media, mut r)
+    clear_picture(mut r, mut s)
+    s = State { stage: s.stage }
+    let path = slides.folder.path_at(shelf.folder, shelf.folder.at)
+    let ready = slides.neighbors.take(mut shelf.near, path, jobs, done)
+    media = if move ready is .Some(photo) { open_photo(move photo, mut s) } else { open_media(path, mut s) }
+    place_in(shelf.folder, mut s)
+    sync_stage(r, mut s)
+    r.invalidate(ui.app.MAIN)
+    r.wake_now()
+}
+
+// Open the file that the arrow keys chose. The main loop calls this after each turn.
+// Many key presses in one turn open only the last file.
+fn open_wanted(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    if s.want == s.at { return }
+    shelf.folder.at = s.want
+    open_listed(mut shelf, jobs, done, mut media, mut r, mut s)
+}

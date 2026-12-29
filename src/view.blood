@@ -88,6 +88,25 @@ pub fn zoom_at(cam: Camera, src: Extent, stage: Stage, factor: f32, px: f32, py:
     settle(next, src, stage)
 }
 
+// Show one picture pixel on each device pixel (100%). The point (`px`, `py`) stays in its place.
+// A small picture already has this size in fit mode, so it stays in fit mode.
+pub fn actual_size(cam: Camera, src: Extent, stage: Stage, px: f32, py: f32) -> Camera {
+    if !is_ready(src, stage) { return cam }
+    zoom_at(cam, src, stage, 1.0 / stage.scale / cam.zoom, px, py)
+}
+
+// Change between fit and 100%. A picture with any other zoom returns to fit.
+pub fn switch_size(cam: Camera, src: Extent, stage: Stage, px: f32, py: f32) -> Camera {
+    if cam.fit { actual_size(cam, src, stage, px, py) } else { settle(Camera {}, src, stage) }
+}
+
+// ---------------------------------------------------------------- pan
+
+// Move the picture by `dx` and `dy` points. It stops at its edges.
+pub fn pan(cam: Camera, src: Extent, stage: Stage, dx: f32, dy: f32) -> Camera {
+    settle(Camera { x: cam.x + dx, y: cam.y + dy, ..cam }, src, stage)
+}
+
 // ---------------------------------------------------------------- decode size
 
 // Choose the decode size in eighths: 1, 2, 4 or 8. The JPEG decoder supports these sizes.

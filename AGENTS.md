@@ -16,8 +16,13 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 
 ## Code map
 - `src/main.blood`: window, input, main loop. `src/view.blood`: fit and zoom math. `src/picture.blood`: decoding in Blood.
+- `src/browse.blood`: arrow keys, mouse drag, zoom keys and turns. It has the same namespace as `src/main.blood`.
+- `src/folder.blood`: the file list and the natural order. `src/orient.blood`: the EXIF tag and the turn of pixels.
+- `src/neighbors.blood`: picture headers, decoding, and the second thread that decodes the two neighbors.
+- `tools/browse.mjs`: builds and runs `tests/browse_check.blood`. It checks keys, orientation, step time and memory in the real window.
 - `src/native.blood`: the bridge to the C code in `win/`. `win/native.h` describes each C function.
 - `win/video.c`: Media Foundation. `win/wic.c`: Windows picture codecs. `win/drop.c`: drag and drop.
+- The second thread can call only the functions in the `Codec` group of `src/native.blood`. These C functions must not use shared data.
 - A new C function needs a line in `win/native.h` and in `src/native.blood`. A new C file needs a line in `package.blood`.
 
 ## Rules

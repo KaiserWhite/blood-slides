@@ -22,8 +22,10 @@ wchar_t *slides_wide(const uint8_t *text, size_t len);
 void slides_print(const uint8_t *text, size_t len);
 
 // ---------------------------------------------------------------- wic.c (Windows picture codecs)
+// Two threads can call these functions at the same time. They must not use shared data.
 
-// Write the width and the height of a picture file to `size` (2 values). Return an HRESULT.
+// Write 3 values to `size`: the stored width, the stored height, and the EXIF orientation (1 to 8)
+// that the program must still apply. It is 1 when the codec already turns the picture. Return an HRESULT.
 int32_t slides_wic_size(const uint8_t *path, size_t len, uint32_t *size, size_t size_len);
 
 // Decode a picture file to `w` x `h` RGBA pixels in `out`. Return an HRESULT.

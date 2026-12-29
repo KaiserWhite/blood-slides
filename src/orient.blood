@@ -1,0 +1,182 @@
+// Upright pictures: read the orientation of a photo and turn its pixels.
+// A camera stores each photo in the direction of its sensor. A tag tells how to turn it.
+// Every function here is pure.
+// Related: src/main.blood and src/browse.blood apply a pose. win/wic.c reads the tag of HEIC, RAW and TIFF.
+// tests/orient_tests.blood tests this file.
+namespace slides.orient
+
+// ---------------------------------------------------------------- pose
+
+// How to turn stored pixels: first mirror them left to right, then turn them right `turns` times
+// by 90 degrees. All eight EXIF orientations and all view turns have such a pose.
+@derive(Copy, Eq, Show)
+pub struct Pose { pub mirror: bool = false, pub turns: u32 = 0 }
+
+// Change an EXIF orientation (1 to 8) to a pose. Any other number means "upright".
+pub fn pose_of(orientation: u32) -> Pose {
+    match orientation {
+        2 => Pose { mirror: true, turns: 0 }
+        3 => Pose { mirror: false, turns: 2 }
+        4 => Pose { mirror: true, turns: 2 }
+        5 => Pose { mirror: true, turns: 3 }
+        6 => Pose { mirror: false, turns: 1 }
+        7 => Pose { mirror: true, turns: 1 }
+        8 => Pose { mirror: false, turns: 3 }
+        _ => Pose {}
+    }
+}
+
+// Turn a pose right by `count` more steps of 90 degrees. Three steps right are one step left.
+pub fn turned(pose: Pose, count: u32) -> Pose {
+    Pose { mirror: pose.mirror, turns: (pose.turns + count) % 4 }
+}
+
+// Report whether the pose changes nothing.
+pub fn is_upright(pose: Pose) -> bool { !pose.mirror && pose.turns % 4 == 0 }
+
+// Report whether the pose exchanges the width and the height.
+pub fn swaps(pose: Pose) -> bool { pose.turns % 2 == 1 }
+
+// Give the size of the picture after the turn.
+pub fn turned_size(size: slides.view.Extent, pose: Pose) -> slides.view.Extent {
+    if swaps(pose) { slides.view.Extent { w: size.h, h: size.w } } else { size }
+}
+
+// ---------------------------------------------------------------- pixels
+
+// How to walk through the stored pixels: the first pixel, the step for one pixel to the right
+// in the result, and the step for one row down in the result.
+@derive(Copy)
+struct Walk { start: i64, right: i64, down: i64 }
+
+// Find the walk for a stored picture of `w` x `h` pixels.
+// `x` and `y` are the stored steps for "one to the right" and "one down" before the turn.
+fn walk_of(w: i64, h: i64, pose: Pose) -> Walk {
+    let x: i64 = if pose.mirror { -1 } else { 1 }
+    let left: i64 = if pose.mirror { w - 1 } else { 0 }
+    let right_end = w - 1 - left
+    let bottom = (h - 1) * w
+    match pose.turns % 4 {
+        0 => Walk { start: left, right: x, down: w }
+        1 => Walk { start: bottom + left, right: -w, down: x }
+        2 => Walk { start: bottom + right_end, right: -x, down: -w }
+        _ => Walk { start: right_end, right: w, down: -x }
+    }
+}
+
+// Copy the pixels of one square block. A block fits in the fast memory of the processor.
+// `x0`, `y0`, `x1` and `y1` are the block in the result. `out_w` is the width of the result.
+fn copy_block(pixels: [u8], walk: Walk, x0: u64, y0: u64, x1: u64, y1: u64, out_w: u64, mut out: [u8]) {
+    for y in y0..y1 {
+        let from = walk.start + y.to_i64() * walk.down + x0.to_i64() * walk.right
+        for x in x0..x1 {
+            let a = from.to_u64() * 4
+            let b = (y * out_w + x) * 4
+            out[b] = pixels[a]
+            out[b + 1] = pixels[a + 1]
+            out[b + 2] = pixels[a + 2]
+            out[b + 3] = pixels[a + 3]
+            from += walk.right
+        }
+    }
+}
+
+const BLOCK: u64 = 64
+
+// Turn stored pixels (4 bytes each) into a new picture. The order of the color bytes does not matter.
+// `pixels` must hold `w` x `h` pixels.
+pub fn turn_pixels(pixels: [u8], w: u32, h: u32, pose: Pose) -> image.Image requires pixels.len() == w.to_u64() * h.to_u64() * 4 {
+    let out_w = if swaps(pose) { h } else { w }
+    let out_h = if swaps(pose) { w } else { h }
+    let (wide, high) = (out_w.to_u64(), out_h.to_u64())
+    let walk = walk_of(w.to_i64(), h.to_i64(), pose)
+    let out: Vec<u8> = Vec.filled(wide * high * 4, 0u8)
+    for row in 0..(high + BLOCK - 1) / BLOCK {
+        for col in 0..(wide + BLOCK - 1) / BLOCK {
+            let (x0, y0) = (col * BLOCK, row * BLOCK)
+            copy_block(pixels, walk, x0, y0, std.num.min(x0 + BLOCK, wide), std.num.min(y0 + BLOCK, high), wide, mut out)
+        }
+    }
+    image.Image { w: out_w, h: out_h, pixels: move out }
+}
+
+// ---------------------------------------------------------------- EXIF tag of a JPEG
+
+// Read a number of `size` bytes at `at`. Give 0 when the data ends before the number.
+// `little` is true when the smallest byte comes first.
+fn number_at(data: [u8], at: u64, size: u64, little: bool) -> u64 {
+    if at > data.len() || size > data.len() - at { return 0 }
+    let value: u64 = 0
+    for i in 0..size {
+        let place = if little { size - 1 - i } else { i }
+        value = value * 256 + data[at + place].to_u64()
+    }
+    value
+}
+
+// Report whether `data` has the bytes `want` at `at`.
+fn has_bytes(data: [u8], at: u64, want: [u8]) -> bool {
+    if at > data.len() || want.len() > data.len() - at { return false }
+    for i in 0..want.len() { if data[at + i] != want[i] { return false } }
+    true
+}
+
+// Read one table entry of 12 bytes: tag, type, count, value. Give the orientation when the entry has it.
+// Tag 0x0112 is the orientation. Type 3 is a number of 16 bits.
+fn entry_orientation(tiff: [u8], at: u64, little: bool) -> Option<u32> {
+    let tag = number_at(tiff, at, 2, little)
+    let kind = number_at(tiff, at + 2, 2, little)
+    let value = number_at(tiff, at + 8, 2, little)
+    if tag != 0x0112 || kind != 3 || value < 1 || value > 8 { return .None }
+    .Some(value.to_u32())
+}
+
+// Read the orientation from an EXIF block. The block has the TIFF layout: a byte order mark
+// (`II` or `MM`), the number 42, the place of the first table, then the table.
+// A table can say that it has 65535 entries, so the loop stops at the end of the data.
+fn tiff_orientation(tiff: [u8]) -> u32 {
+    let little = has_bytes(tiff, 0, [0x49, 0x49, 42, 0])
+    if !little && !has_bytes(tiff, 0, [0x4D, 0x4D, 0, 42]) { return 1 }
+    let table = number_at(tiff, 4, 4, little)
+    let count = number_at(tiff, table, 2, little)
+    for i in 0..count {
+        let at = table + 2 + i * 12
+        if at >= tiff.len() { return 1 }
+        if entry_orientation(tiff, at, little) is .Some(found) { return found }
+    }
+    1
+}
+
+// One part of a JPEG file. `kind` is its marker. The content is at `from..to`.
+@derive(Copy)
+struct Part { kind: u8, from: u64, to: u64 }
+
+// Read the part that starts at `at`: the byte FF, the marker, and the length in 2 bytes.
+// Give nothing at the picture data (DA), at the end of the file (D9), and for damaged data.
+fn part_at(data: [u8], at: u64) -> Option<Part> {
+    let start = at
+    // Extra FF bytes before a marker are legal.
+    while has_bytes(data, start, [0xFF, 0xFF]) { start += 1 }
+    if !has_bytes(data, start, [0xFF]) { return .None }
+    let kind = number_at(data, start + 1, 1, false).to_u8()
+    if kind == 0xDA || kind == 0xD9 { return .None }
+    let size = number_at(data, start + 2, 2, false)
+    if size < 2 || size > data.len() - start - 2 { return .None }
+    .Some(Part { kind, from: start + 4, to: start + 2 + size })
+}
+
+// Read the EXIF orientation (1 to 8) of a JPEG file. The result is 1, "upright", when the file has
+// no orientation, is damaged or is not a JPEG. The function never reads past the data.
+pub fn jpeg_orientation(data: [u8]) -> u32 {
+    if !has_bytes(data, 0, [0xFF, 0xD8]) { return 1 }
+    let at: u64 = 2
+    while part_at(data, at) is .Some(part) {
+        // An EXIF part has the marker E1 and starts with "Exif" and two zeros.
+        let body = data[part.from..part.to]
+        if part.kind == 0xE1 && has_bytes(body, 0, [0x45, 0x78, 0x69, 0x66, 0, 0]) {
+            return tiff_orientation(body[6..body.len()])
+        }
+        at = part.to
+    }
+    1
+}
