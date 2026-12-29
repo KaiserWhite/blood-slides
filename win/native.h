@@ -107,4 +107,41 @@ void slides_show_end(void);
 // Only win/drop.c calls this function.
 int32_t slides_show_message(void *window, uint32_t message, uintptr_t wp, intptr_t lp);
 
+// ---------------------------------------------------------------- update.c (new versions)
+// Only the thread of the window calls these functions. One request runs at a time, on its own thread.
+// The functions that start a request do not wait. Return: 0 = started, negative = HRESULT of a failure.
+
+// Start a request for text, for example the answer of the GitHub API. `limit` is the largest size in bytes.
+int32_t slides_update_fetch(const uint8_t *url, size_t len, uint64_t limit);
+
+// Start the download of a setup file to a new folder for temporary files. `digest` is its SHA-256 (32 bytes).
+// A file with a different SHA-256 is deleted, and the result is TRUST_E_BAD_DIGEST.
+int32_t slides_update_load(const uint8_t *url, size_t len, uint64_t limit, const uint8_t *digest, size_t digest_len);
+
+// Give the result of the request one time: 0 = no result yet, 200 = good, a different positive number = the HTTP
+// status of the server, negative = HRESULT.
+int32_t slides_update_poll(void);
+
+// Give the length of the text. When `out` has room for it, copy the text to `out` and forget it.
+uint64_t slides_update_text(uint8_t *out, size_t out_len);
+
+// Start the checked setup file. The program must then close. Return 0 or a negative HRESULT.
+int32_t slides_update_run(void);
+
+// Remove a setup file that did not start. Call this at the end of the program.
+void slides_update_drop(void);
+
+// Return 1 when this is an installed copy: `unins000.exe` is next to the program.
+int32_t slides_update_installed(void);
+
+// Give the time now, and the time of the last finished check (0 = never). Both are seconds since 1970.
+// `slides_update_mark` stores the time now in the registry.
+uint64_t slides_update_clock(void);
+uint64_t slides_update_last(void);
+void slides_update_mark(void);
+
+// Show a question with the buttons "Update now" (1) and "Later" (0), or show a message with an OK button.
+int32_t slides_update_ask(const uint8_t *text, size_t len);
+void slides_update_say(const uint8_t *text, size_t len);
+
 #endif

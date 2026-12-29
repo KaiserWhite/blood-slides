@@ -1,0 +1,100 @@
+// Tests for src/update.blood: versions, the answer of the GitHub API, and the daily check.
+// These tests use no network and no registry. tests/update_check.blood uses the network.
+namespace slides.update
+
+const HEX: str = "0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef"
+
+// Make an answer of the API with one file. The other fields of the real answer do not matter.
+fn answer(tag: str, name: str, url: str, digest: str) -> Vec<u8> {
+    std.bytes.of_str("{\"id\": 7, \"tag_name\": \"$tag\", \"assets\": [{\"name\": \"notes.txt\"}, {\"name\": \"$name\", \"browser_download_url\": \"$url\", \"digest\": $digest}]}")
+}
+
+// A correct answer for version 0.3.0.
+const NAME: str = "blood-slides-setup-0.3.0.exe"
+const URL: str = "https://github.com/KaiserWhite/blood-slides-releases/releases/download/v0.3.0/blood-slides-setup-0.3.0.exe"
+
+fn good() -> Vec<u8> { answer("v0.3.0", NAME, URL, "\"sha256:$HEX\"") }
+
+// Give the reason of a refused answer, or an empty text.
+fn reason(bytes: [u8]) -> str {
+    match read_answer(bytes, "0.2.2") {
+        .Refused { why } => why
+        _ => ""
+    }
+}
+
+test "versions compare by number" {
+    assert is_newer("0.2.3", "0.2.2") && is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.99.99")
+    assert !is_newer("0.2.2", "0.2.2") && !is_newer("0.2.1", "0.2.2") && !is_newer("0.9.9", "0.10.0")
+}
+
+test "a text that is not a version is never newer" {
+    for text in ["", "9", "9.9", "9.9.9.9", "9.9.x", "9..9", "v9.9.9", "9.9.9-beta", "09.9.9", "9.9.123456", "-9.9.9"] {
+        assert !is_newer(text, "0.2.2")
+    }
+    assert is_newer(VERSION, "0.0.1")
+}
+
+test "a good answer gives the address and the checksum" {
+    let found = match read_answer(good(), "0.2.2") {
+        .Newer { release } => release
+        _ => Release {}
+    }
+    assert found.version == "0.3.0" && found.url == URL
+    assert found.digest.len() == 32 && found.digest[0] == 0x01 && found.digest[15] == 0xEF
+}
+
+test "an equal or older version is not an update" {
+    assert read_answer(good(), "0.3.0") is .Current
+    assert read_answer(good(), "0.3.1") is .Current
+}
+
+test "a release without a correct checksum is refused" {
+    for digest in ["null", "\"\"", "\"sha256:12\"", "\"md5:$HEX\"", "\"sha256:${HEX[0..63]}g\""] {
+        assert reason(answer("v0.3.0", NAME, URL, digest)) == "The new version has no checksum."
+    }
+    assert reason(std.bytes.of_str("{\"tag_name\": \"v0.3.0\", \"assets\": [{\"name\": \"$NAME\", \"browser_download_url\": \"$URL\"}]}")) == "The new version has no checksum."
+}
+
+test "a wrong address is refused" {
+    let wrong = [
+        "http://github.com/KaiserWhite/blood-slides-releases/releases/download/v0.3.0/$NAME"
+        "https://github.com/Other/blood-slides-releases/releases/download/v0.3.0/$NAME"
+        "https://github.com.example.com/KaiserWhite/blood-slides-releases/releases/download/v0.3.0/$NAME"
+        "https://github.com/KaiserWhite/blood-slides-releases/releases/download/../../../../Other/x/$NAME"
+        "https://github.com/KaiserWhite/blood-slides-releases/releases/download/v0.2.0/$NAME"
+        ""
+    ]
+    for url in wrong { assert reason(answer("v0.3.0", NAME, url, "\"sha256:$HEX\"")) == "The new version has a wrong download address." }
+}
+
+test "a wrong file name is refused" {
+    for name in ["blood-slides-setup-0.2.9.exe", "setup.exe", "blood-slides-setup-0.3.0.exe.zip"] {
+        assert reason(answer("v0.3.0", name, URL, "\"sha256:$HEX\"")) == "The new version has no setup file."
+    }
+    assert reason(std.bytes.of_str("{\"tag_name\": \"v0.3.0\"}")) == "The new version has no setup file."
+}
+
+test "a damaged answer is refused" {
+    let whole = good()
+    assert reason(whole.slice(0, whole.len() - 5)) == "GitHub gave a damaged answer."
+    assert reason([]) == "GitHub gave a damaged answer."
+    for text in ["[]", "{}", "7", "{\"tag_name\": 7}", "{\"tag_name\": \"0.3.0\"}", "{\"tag_name\": \"vx\"}"] {
+        assert reason(std.bytes.of_str(text)) == "GitHub gave an answer without a version."
+    }
+}
+
+test "the automatic check runs once a day" {
+    let last: u64 = 1_700_000_000
+    assert is_due(0, last)
+    assert !is_due(last, last) && !is_due(last, last + 86_399)
+    assert is_due(last, last + 86_400)
+    // The clock went back.
+    assert is_due(last, last - 1)
+}
+
+test "the title shows the work that the user waits for" {
+    assert title_of("a.jpg", News { phase: .Checking }) == "a.jpg"
+    assert title_of("a.jpg", News { phase: .Checking, loud: true }) == "a.jpg - checking for an update"
+    assert title_of("a.jpg", News { phase: .Downloading, loud: true }) == "a.jpg - downloading an update"
+}

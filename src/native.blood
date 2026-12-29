@@ -25,6 +25,18 @@ pub extern service Win {
     fn show_begin() -> i32 = "slides_show_begin";
     fn show_awake(awake: i32) = "slides_show_awake";
     fn show_end() = "slides_show_end";
+    fn update_fetch(url: [u8], limit: u64) -> i32 = "slides_update_fetch";
+    fn update_load(url: [u8], limit: u64, digest: [u8]) -> i32 = "slides_update_load";
+    fn update_poll() -> i32 = "slides_update_poll";
+    fn update_text(mut out: [u8]) -> u64 = "slides_update_text";
+    fn update_run() -> i32 = "slides_update_run";
+    fn update_drop() = "slides_update_drop";
+    fn update_installed() -> i32 = "slides_update_installed";
+    fn update_clock() -> u64 = "slides_update_clock";
+    fn update_last() -> u64 = "slides_update_last";
+    fn update_mark() = "slides_update_mark";
+    fn update_ask(text: [u8]) -> i32 = "slides_update_ask";
+    fn update_say(text: [u8]) = "slides_update_say";
 }
 
 // Both groups together. `main` provides them.

@@ -1,0 +1,44 @@
+// Tests for src/updater.blood and the update button. They use no network and no registry.
+namespace slides.main
+
+test "an update question waits for the slideshow, the edit panel and a drag" {
+    assert !must_wait(State {})
+    let s = State {}
+    s.tour.on = true
+    assert must_wait(s)
+    s = State { held: true }
+    assert must_wait(s)
+    s = State {}
+    s.edit.open = true
+    assert must_wait(s)
+}
+
+test "a failed request gives its reason" {
+    assert request_text(403) == "GitHub gave the error 403."
+    assert request_text(BAD_DIGEST) == "The download has a wrong checksum. Blood-slides deleted it."
+    assert slides.native.code_text(BAD_DIGEST) == "0x80096010"
+    assert request_text(-2147012889) == "The connection to GitHub failed. Windows error 0x80072ee7."
+}
+
+test "the update button never hides the file buttons" {
+    let last_width: f32 = 0.0
+    for w in 300..900 {
+        let stage = slides.view.Stage { w: w.to_f32(), h: 600.0, scale: 1.0 }
+        // The update button shows only next to the file buttons, and the toolbar always fits.
+        assert !slides.controls.shows_update_button(stage) || slides.controls.shows_file_buttons(stage)
+        // The file buttons show at a width of 576, as before the update button.
+        assert slides.controls.shows_file_buttons(stage) == (w >= 576)
+        let dock = slides.controls.dock_box(stage)
+        assert w < 440 || dock.w + 2.0 * slides.controls.EDGE <= stage.w
+        assert dock.w >= last_width
+        last_width = dock.w
+    }
+}
+
+test "the layout has room for the update button" {
+    for w in [600.0f32,640.0, 1280.0] {
+        let s = state_of(true, false)
+        s.stage = slides.view.Stage { w, h: 800.0, scale: 1.0 }
+        assert same_place(box_of(s, "dock"), slides.controls.dock_box(s.stage))
+    }
+}

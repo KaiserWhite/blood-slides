@@ -31,6 +31,10 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 - `src/slideshow.blood`: the slideshow in the window. It has the same namespace as `src/main.blood`. `src/show.blood`: its order, time and fade rules. `src/loops.blood`: the loop time of an animation. `win/show.c`: the pointer, the window place and the sleep setting.
 - `tools/show.py`: builds and runs `tests/show_check.blood`, then checks the window states and the cost of a show. Run it with `uvx --with pillow python tools/show.py`. It opens full screen windows.
 - `tools/edit.py`: builds and runs `tests/edit_check.blood`. It checks the edit panel in the real window, compares the copies with Pillow and measures memory. Run it with `uvx --with pillow python tools/edit.py`.
+- `src/update.blood`: the version number, the release address, and the rules for a new version. `src/updater.blood`: the check, the question and the installation in the main loop. It has the same namespace as `src/main.blood`.
+- `win/https.c`: gets a file over HTTPS. `win/update.c`: the thread of a request, the SHA-256, the dialogs, the start of the setup and the time of the last check.
+- `tools/update.py`: checks the download, the dialogs and the daily check on a hidden desktop. It uses the network. Its first lines show the commands.
+- `installer/blood-slides.iss` and `tools/installer.mjs`: build the setup file. `tools/version.mjs`: reads the version and compares its two places. `tools/release.mjs`: publishes a release.
 - `src/mix.blood`: mixes transparent pixels with the stage color. It also has the stage color.
 - `tests/files_check.blood`: checks the file actions in the real window. It puts its own small files in the Recycle Bin. Its first lines show the command.
 - `tools/open.py`: builds and runs `tests/open_check.blood`, and answers its dialogs. It checks the open button, `Ctrl+O`, the file dialog and the icon in the real window. Run it with `uvx python tools/open.py`.
@@ -43,6 +47,13 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 - `win/wic.c`: Windows picture codecs. `win/exif.c`: photo data of HEIC, RAW and TIFF. `win/wic.h`: what these two files share. `win/thumb.c`: Windows thumbnails. `win/drop.c`: drag and drop, and the block on keys during a file action or a dialog. `win/files.c`: file actions, and the dialog for a folder or a file.
 - The second thread, the thread of the film strip and the thread of a save can call only the functions in the `Codec` group of `src/native.blood`. These C functions must not use shared data.
 - A new C function needs a line in `win/native.h` and in `src/native.blood`. A new C file needs a line in `package.blood`.
+
+## Make a release
+Releases are in the public repo `KaiserWhite/blood-slides-releases`. This repo stays private.
+1. Set the same new version in `package.blood`, `VERSION` in `src/update.blood`, and `package.json`. Write the first section of `CHANGELOG.md`. It becomes the public release notes.
+2. Run `npm test`, `npm run build` and `npm run installer`. Install [Inno Setup](https://jrsoftware.org/isinfo.php) once with `scoop install inno-setup`.
+3. Run `node tools/release.mjs`. It checks the setup file and prints what it would do.
+4. Run `node tools/release.mjs --yes` only with Dillon's word. It publishes the release with `gh`.
 
 ## Rules
 - One writer works in this repo at a time.

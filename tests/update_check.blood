@@ -1,0 +1,88 @@
+// A check program for the download and the dialogs of win/update.c. It uses the network.
+// tools/update.py builds and runs it. `npm test` does not run it:
+//   uvx python tools/update.py
+// This program is separate from Blood-slides. Blood-slides itself has only its fixed address (src/update.blood).
+//
+// Use: update_check.exe load <address> <sha256>   prints the result code. 200 means that the SHA-256 is correct.
+//      update_check.exe ask                       shows the question, and prints 1 for "Update now" and 0 for "Later"
+//      update_check.exe window                    checks two times in an empty window: with Ctrl+U and with the button
+// The program never starts a downloaded file. It deletes the file at the end.
+namespace slides.update_check
+
+fn print(text: str) needs { slides.native.Win } { slides.native.Win.print(std.bytes.of_str(text)) }
+
+// Download one file, wait for the result and remove the file.
+fn load(url: str, hex: str) -> i32 needs { std.sys.Host, slides.native.Native } {
+    let .Some(digest) = slides.update.read_digest("sha256:$hex") else { return -1 }
+    let started = slides.native.Win.update_load(std.bytes.of_str(url), slides.update.SETUP_LIMIT, digest)
+    if started < 0 { return started }
+    let code: i32 = 0
+    while code == 0 {
+        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+        code = slides.native.Win.update_poll()
+    }
+    slides.native.Win.update_drop()
+    code
+}
+
+// ---------------------------------------------------------------- the button and the key in a real window
+
+// Run the main loop of an empty window for `ms` milliseconds, and then until the update has no more work.
+fn spin(ms: u64, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>, mut s: slides.main.State) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let end = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < end || s.news.phase != .Idle {
+        let _ = slides.main.serve_update(mut s)
+        r.wake_now()
+        let _ = slides.main.turn(mut r, mut s)
+        std.sys.Clock.sleep(std.time.Duration { ns: 8_000_000 })
+    }
+}
+
+// Click the update button. It is button number 11 from the left. The movements show the toolbar.
+fn click_button(mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>, mut s: slides.main.State) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let dock = slides.controls.dock_box(s.stage)
+    let x = dock.x + slides.controls.DOCK_PAD + slides.controls.BUTTON / 2.0 + 10.0 * (slides.controls.BUTTON + slides.controls.BUTTON_GAP)
+    let y = dock.y + dock.h / 2.0
+    for (kind, left) in [(ui.engine.EV_MOVE, x - 1.0), (ui.engine.EV_MOVE, x), (ui.engine.EV_DOWN, x), (ui.engine.EV_UP, x)] {
+        let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(kind, 0, (left * 16.0).to_i32(), (y * 16.0).to_i32()) }
+        spin(60, mut r, mut s)
+    }
+}
+
+// Open an empty window, press Ctrl+U, and then click the button. tools/update.py reads and closes the two messages.
+fn ask_twice() needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let s = slides.main.State {}
+    let r = ui.app.Runner.open<ui.app.Main, slides.main.Msg>()
+    defer r.close()
+    r.wake_now()
+    let _ = slides.main.turn(mut r, mut s)
+    slides.main.sync_stage(r, mut s)
+    let _ = slides.native.Win.drop_accept()
+    spin(4000, mut r, mut s)
+    // 0x75 is the letter `u`. The number 1 is the Ctrl key.
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(ui.engine.EV_KEY, 1, 0x75, 0) }
+    spin(3000, mut r, mut s)
+    click_button(mut r, mut s)
+    spin(500, mut r, mut s)
+}
+
+// ---------------------------------------------------------------- start
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, slides.native.Native } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "window" {
+            ask_twice()
+            return 0
+        }
+        if args.len() == 3 && args[0] == "load" {
+            print("${load(args[1], args[2])}\n")
+            return 0
+        }
+        if args.len() == 1 && args[0] == "ask" {
+            print("${slides.native.Win.update_ask(std.bytes.of_str("Blood-slides 9.9.9 is available."))}\n")
+            return 0
+        }
+        2
+    }
+}

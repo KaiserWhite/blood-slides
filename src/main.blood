@@ -3,6 +3,7 @@
 // src/neighbors.blood decodes the next and the previous file on a second thread.
 // src/browse.blood has the arrow keys, the mouse drag and the view keys. It belongs to this namespace.
 // src/panel.blood has the toolbar and the film strip. src/actions.blood has open, delete, copy and move.
+// src/updater.blood checks for a new version. It belongs to this namespace.
 // src/tools.blood has the edit panel. src/slideshow.blood has the slideshow. These four belong to this namespace too. src/mix.blood mixes transparent pixels with the stage color.
 // src/orient.blood turns pixels. src/native.blood calls Windows for HEIC, RAW, thumbnails, and drag and drop.
 //
@@ -40,6 +41,7 @@ pub enum Msg {
 // `desk` is the state of the controls (see src/controls.blood). It stays when another file opens.
 // `moving` is true for a GIF or an animated WebP. `edit` is the edit panel (see src/edit.blood).
 // `tour` is the slideshow (see src/show.blood). `born_ns` is the start of the first loop of a movie.
+// `news` is the update of the program (see src/update.blood). It stays when another file opens.
 pub struct State {
     src: slides.view.Extent = slides.view.Extent {}
     stage: slides.view.Stage = slides.view.Stage {}
@@ -63,6 +65,7 @@ pub struct State {
     edit: slides.edit.Edit = slides.edit.Edit {}
     tour: slides.show.Tour = slides.show.Tour {}
     born_ns: u64 = 0
+    news: slides.update.News = slides.update.News {}
 }
 
 // The open file. A still picture has a `path` and a `head` (see src/neighbors.blood).
@@ -159,6 +162,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     bind_file_keys(mut v)
     bind_edit_key(mut v)
     bind_show_key(mut v)
+    bind_update_key(mut v)
 }
 
 // ---------------------------------------------------------------- update
@@ -365,12 +369,13 @@ fn report(on: bool, step: str) needs { std.sys.Stdio } {
 // Run one turn: declare the window and the timers, draw, then wait for input.
 fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { ui.WindowHost } {
     r.next(mut s, { s, mut sh =>
-        sh.window(ui.app.MAIN, s.title, 1280.0, 800.0)
+        sh.window(ui.app.MAIN, slides.update.title_of(s.title, s.news), 1280.0, 800.0)
         sh.on_change { info => Msg.Resized { info } }
         if s.due_ns != 0 && !s.tick { sh.at("frame", s.due_ns, Msg.Tick) }
         set_timers(s, mut sh)
         set_save_timer(s, mut sh)
         set_tour_timer(s, mut sh)
+        set_update_timer(s, mut sh)
     }, { _id, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) })
 }
 
@@ -412,6 +417,7 @@ fn run_turns(talk: bool, until: Until, mut shelf: Shelf, jobs: std.sync.Channel<
         prepare(mut shelf, jobs, done, mut media, mut r, mut s)
         if until == .Strip && has_strip(s) { return true }
         serve_strip(shelf.folder, orders, thumbs, mut r, mut s)
+        if !serve_update(mut s) { return false }
         if !turn(mut r, mut s) { return false }
         if waiting && !s.picture.is_none() {
             report(true, "picture")
@@ -455,6 +461,7 @@ fn show(path: str, talk: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.task
     done.release()
     orders.release()
     thumbs.release()
+    slides.native.Win.update_drop()
     0
 }
 

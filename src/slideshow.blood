@@ -195,6 +195,7 @@ fn change_file(mut shelf: Shelf, path: str, mut media: Media, mut r: ui.app.Runn
     if !open_coming(path, move photo, mut coming, mut fresh, mut r) { return slides.show.reject(mut s.tour, s.at, s.count) }
     fresh.tour = std.mem.replace(mut s.tour, slides.show.Tour {})
     fresh.desk = std.mem.replace(mut s.desk, slides.controls.Desk {})
+    fresh.news = std.mem.replace(mut s.news, slides.update.News {})
     fresh.tour.old = s.picture
     fresh.tour.old_src = s.src
     fresh.tour.loop_ns = loop_of(coming)

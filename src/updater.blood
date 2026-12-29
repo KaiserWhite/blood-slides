@@ -1,0 +1,148 @@
+// The update in the main loop: when it checks, what it asks, and how it installs.
+// This file belongs to the same namespace as src/main.blood, which has `State`, `Msg` and the main loop.
+// Related: src/update.blood has the rules. win/update.c has the network thread, the dialogs and the registry.
+//
+// Order of an update: check -> question -> download -> check of the SHA-256 -> start the setup -> close the program.
+// The network runs on its own thread. It sends an empty message to the window at its end, so the main loop continues.
+namespace slides.main
+
+// The wait after the first picture, and the time between two looks at the clock. A look costs almost nothing.
+const FIRST_LOOK_NS: u64 = 1_000_000_000
+const NEXT_LOOK_NS: u64 = 3_600_000_000_000
+
+// The result of a good request, and of a page that does not exist (see `slides_update_poll` in win/native.h).
+const GOOD: i32 = 200
+const MISSING: i32 = 404
+
+// TRUST_E_BAD_DIGEST (0x80096010): the SHA-256 is wrong.
+const BAD_DIGEST: i32 = -2146869232
+
+// ---------------------------------------------------------------- input and timer
+
+// Bind Ctrl+U. 0x75 is the letter `u`. win/drop.c stops the repeat of the held key.
+fn bind_update_key(mut v: ui.View<Msg>) { v.key(ui.KeyIn.Char { ch: 0x75 }, ui.Mods { cmd: true }, act(.Update)) }
+
+// Report whether a question must wait: during the slideshow, the edit panel and a drag of the picture.
+// The dialogs of the file actions stop the main loop, so no question can come at that time.
+fn must_wait(s: State) -> bool { s.tour.on || s.edit.open || s.held }
+
+// Wake the main loop for the next look at the clock. A copy that is not installed has no timer.
+fn set_update_timer(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    if s.news.watch == .On && !must_wait(s) { sh.at("update", s.news.look_ns, act(.Tock)) }
+}
+
+// ---------------------------------------------------------------- check
+
+fn say(text: str) needs { slides.native.Win } { slides.native.Win.update_say(std.bytes.of_str(text)) }
+
+// Tell the user about a failure. An automatic check stays silent.
+fn fail_update(why: str, mut s: State) needs { slides.native.Win } {
+    let loud = s.news.loud
+    s.news.phase = .Idle
+    s.news.loud = false
+    if loud { slides.native.tell("Blood-slides cannot update. $why") }
+}
+
+// Explain the result of a request that failed.
+fn request_text(code: i32) -> str {
+    if code == BAD_DIGEST { return "The download has a wrong checksum. Blood-slides deleted it." }
+    if code > 0 { return "GitHub gave the error $code." }
+    "The connection to GitHub failed. Windows error ${slides.native.code_text(code)}."
+}
+
+// Ask GitHub for the newest release. A running check becomes loud when the user asks for it.
+fn begin_check(loud: bool, mut s: State) needs { slides.native.Win } {
+    if s.news.phase != .Idle {
+        s.news.loud = s.news.loud || loud
+        return
+    }
+    s.news.loud = loud
+    s.news.phase = .Checking
+    let code = slides.native.Win.update_fetch(std.bytes.of_str(slides.update.API), slides.update.API_LIMIT)
+    if code < 0 { fail_update(request_text(code), mut s) }
+}
+
+// Decide whether a check starts now. The first look waits until the picture or the empty window shows.
+fn look_at_clock(mut s: State) needs { slides.native.Win } {
+    let now = std.perf.now_ns()
+    match s.news.watch {
+        .New if !s.picture.is_none() || wants_open_button(s) => {
+            s.news.watch = if slides.native.Win.update_installed() != 0 { .On } else { .Off }
+            s.news.look_ns = now + FIRST_LOOK_NS
+        }
+        .On if now >= s.news.look_ns => {
+            s.news.look_ns = now + NEXT_LOOK_NS
+            let due = slides.update.is_due(slides.native.Win.update_last(), slides.native.Win.update_clock())
+            if due { begin_check(false, mut s) }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------- results
+
+// Take the text of the finished request.
+fn take_answer() -> Vec<u8> needs { slides.native.Win } {
+    let none: Vec<u8> = []
+    let bytes: Vec<u8> = Vec.filled(slides.native.Win.update_text(mut none), 0u8)
+    let _ = slides.native.Win.update_text(mut bytes)
+    bytes
+}
+
+// Ask the user, and start the download after "Update now". After "Later", the next daily check asks again.
+// The user decided to update, so a later failure always shows.
+fn offer(move release: slides.update.Release, mut s: State) needs { slides.native.Win } {
+    let text = "Blood-slides ${release.version} is available. You have version ${slides.update.VERSION}.\n\nThe update closes Blood-slides, installs the new version and starts it again."
+    s.news.phase = .Idle
+    s.news.loud = false
+    if slides.native.Win.update_ask(std.bytes.of_str(text)) == 0 { return }
+    s.news.loud = true
+    s.news.phase = .Downloading
+    let code = slides.native.Win.update_load(std.bytes.of_str(release.url), slides.update.SETUP_LIMIT, release.digest)
+    s.news.release = move release
+    if code < 0 { fail_update(request_text(code), mut s) }
+}
+
+fn say_current(mut s: State) needs { slides.native.Win } {
+    let loud = s.news.loud
+    s.news.phase = .Idle
+    s.news.loud = false
+    if loud { say("Blood-slides ${slides.update.VERSION} is up to date.") }
+}
+
+// Handle the answer of GitHub. An answer of the server is a finished check, so store its time.
+// GitHub answers 404 when no release exists. Then there is no update.
+fn finish_check(code: i32, mut s: State) needs { slides.native.Win } {
+    if code > 0 { slides.native.Win.update_mark() }
+    if code == MISSING { return say_current(mut s) }
+    if code != GOOD { return fail_update(request_text(code), mut s) }
+    match slides.update.read_answer(take_answer(), slides.update.VERSION) {
+        .Current => say_current(mut s)
+        .Newer { release } => offer(move release, mut s)
+        .Refused { why } => fail_update(why, mut s)
+    }
+}
+
+// Start the setup after a good download. The result is false when the program must close.
+fn finish_download(code: i32, mut s: State) -> bool needs { slides.native.Win } {
+    let started = if code == GOOD { slides.native.Win.update_run() } else { code }
+    if code == GOOD && started >= 0 { return false }
+    fail_update(if code == GOOD { "Windows cannot start the setup. Windows error ${slides.native.code_text(started)}." } else { request_text(code) }, mut s)
+    true
+}
+
+// ---------------------------------------------------------------- main loop
+
+// Do the next step of the update. The main loop calls this before each turn.
+// The result is false when the setup started. Then the program must close.
+fn serve_update(mut s: State) -> bool needs { slides.native.Win } {
+    if must_wait(s) { return true }
+    look_at_clock(mut s)
+    if std.mem.replace(mut s.news.wanted, false) { begin_check(true, mut s) }
+    if s.news.phase == .Idle { return true }
+    let code = slides.native.Win.update_poll()
+    if code == 0 { return true }
+    if s.news.phase == .Downloading { return finish_download(code, mut s) }
+    finish_check(code, mut s)
+    true
+}

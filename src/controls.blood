@@ -39,7 +39,7 @@ pub const APART: f32 = 12.0
 pub const OPEN: f32 = 72.0
 pub const OPEN_ICON: f32 = 32.0
 
-// The width of the toolbar.
+// The width of the toolbar without the update button.
 fn dock_width(with_files: bool) -> f32 {
     let step = BUTTON + BUTTON_GAP
     let short = FIRST_BUTTONS * step - BUTTON_GAP + 2.0 * DOCK_PAD
@@ -49,9 +49,13 @@ fn dock_width(with_files: bool) -> f32 {
 // Report whether the window has room for the file buttons. In a narrow window, only the keys do these actions.
 pub fn shows_file_buttons(stage: slides.view.Stage) -> bool { stage.w >= dock_width(true) + 2.0 * EDGE }
 
+// Report whether the window also has room for the update button. It stands before the file buttons.
+// It is the first button that a narrow window hides, so it never takes the place of a file button.
+pub fn shows_update_button(stage: slides.view.Stage) -> bool { stage.w >= dock_width(true) + BUTTON + BUTTON_GAP + 2.0 * EDGE }
+
 // The toolbar.
 pub fn dock_box(stage: slides.view.Stage) -> slides.view.Frame {
-    let w = dock_width(shows_file_buttons(stage))
+    let w = dock_width(shows_file_buttons(stage)) + if shows_update_button(stage) { BUTTON + BUTTON_GAP } else { 0.0 }
     slides.view.Frame { x: (stage.w - w) / 2.0, y: stage.h - EDGE - DOCK_H, w, h: DOCK_H }
 }
 

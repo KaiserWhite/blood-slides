@@ -6,3 +6,4 @@ node_modules/
 .blood/
 _local/
 __pycache__/
+dist/

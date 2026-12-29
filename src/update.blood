@@ -1,0 +1,157 @@
+// The rules for a new version: which version is newer, which release is safe, and when to check.
+// Every function here is pure, so a test can check it. No function uses the network or the registry.
+// Related: src/updater.blood uses these rules in the main loop. win/update.c does the work with Windows.
+// tests/update_tests.blood tests this file.
+namespace slides.update
+
+// The version of this program. package.blood must have the same number. tools/installer.mjs checks this.
+pub const VERSION: str = "0.2.2"
+
+// The place of the releases. These addresses are fixed: no option and no variable can change them.
+pub const API: str = "https://api.github.com/repos/KaiserWhite/blood-slides-releases/releases/latest"
+const FILES: str = "https://github.com/KaiserWhite/blood-slides-releases/releases/download/"
+
+// The largest answer of the API and the largest setup file, in bytes.
+pub const API_LIMIT: u64 = 1_048_576
+pub const SETUP_LIMIT: u64 = 67_108_864
+
+// The time between two automatic checks, in seconds.
+const DAY: u64 = 86_400
+
+// ---------------------------------------------------------------- state
+
+// What the update does now. `Checking` waits for the API. `Downloading` waits for the setup file.
+@derive(Copy, Eq, Show)
+pub enum Phase { Idle, Checking, Downloading }
+
+// Whether this copy checks by itself. `New` means that the program does not know it yet.
+@derive(Copy, Eq, Show)
+pub enum Watch { New, On, Off }
+
+// A release that is safe to install. `digest` is the SHA-256 of the setup file (32 bytes).
+pub struct Release { pub version: str = "", pub url: str = "", pub digest: Vec<u8> = [] }
+
+// The state of the update. It stays when another file opens.
+// `wanted` is true after the button or Ctrl+U. `loud` means that the user waits for a result.
+// `look_ns` is the next time to look whether a daily check is due. It uses `std.perf.now_ns`.
+pub struct News {
+    pub phase: Phase = .Idle
+    pub watch: Watch = .New
+    pub wanted: bool = false
+    pub loud: bool = false
+    pub look_ns: u64 = 0
+    pub release: Release = Release {}
+}
+
+// Add the current work to the window title. An automatic check stays silent.
+pub fn title_of(title: str, n: News) -> str {
+    match n.phase {
+        .Checking if n.loud => "$title - checking for an update"
+        .Downloading => "$title - downloading an update"
+        _ => title.clone()
+    }
+}
+
+// Report whether a daily check is due. The times are seconds since 1970, and 0 means "never".
+// A last check in the future means that someone changed the clock. Then check again.
+pub fn is_due(last: u64, now: u64) -> bool { last == 0 || last > now || now - last >= DAY }
+
+// ---------------------------------------------------------------- versions
+
+// Read one part of a version: 1 to 5 digits, without a zero in front.
+fn read_part(text: str) -> Option<u64> {
+    if text.is_empty() || text.len() > 5 || (text.len() > 1 && text.byte(0) == 48) { return .None }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 48 || c > 57 { return .None }
+        value = value * 10 + (c - 48).to_u64()
+    }
+    .Some(value)
+}
+
+// Change "X.Y.Z" to one number that keeps the order. All other texts give `None`.
+// Each part is less than 100000, so the parts cannot mix.
+fn read_version(text: str) -> Option<u64> {
+    let parts = text.split(".")
+    if parts.len() != 3 { return .None }
+    let value: u64 = 0
+    for part in parts {
+        let .Some(n) = read_part(part) else { return .None }
+        value = value * 100_000 + n
+    }
+    .Some(value)
+}
+
+// Report whether version `a` is newer than version `b`. A text that is not a version is never newer.
+pub fn is_newer(a: str, b: str) -> bool {
+    let (.Some(x), .Some(y)) = (read_version(a), read_version(b)) else { return false }
+    x > y
+}
+
+// ---------------------------------------------------------------- SHA-256 text
+
+// Give the value of one hexadecimal digit.
+fn hex_digit(c: u8) -> Option<u8> {
+    if c >= 48 && c <= 57 { return .Some(c - 48) }
+    let small = c | 32
+    if small >= 97 && small <= 102 { .Some(small - 87) } else { .None }
+}
+
+// Change "sha256:<64 digits>" to 32 bytes. All other texts give `None`.
+pub fn read_digest(text: str) -> Option<Vec<u8>> {
+    if !text.starts_with("sha256:") || text.len() != 71 { return .None }
+    let bytes: Vec<u8> = []
+    for i in 0..32 {
+        let (.Some(high), .Some(low)) = (hex_digit(text.byte(7 + 2 * i)), hex_digit(text.byte(8 + 2 * i))) else { return .None }
+        bytes.push(high * 16 + low)
+    }
+    .Some(move bytes)
+}
+
+// ---------------------------------------------------------------- the answer of the API
+
+// The result of a check. `why` is a sentence for the user.
+pub enum Answer { Current, Newer { release: Release }, Refused { why: str } }
+
+fn refused(why: str) -> Answer { Answer.Refused { why: why.clone() } }
+
+// Give a text field of a JSON object, or an empty text.
+fn text_in(node: std.json.DocNode, key: str) -> str {
+    let .Some(field) = node.get(key) else { return "" }
+    field.as_str() ?? ""
+}
+
+// Check the setup file of a release. The address must be exactly the address of this version in our repo.
+// So a different repo, a different server and a path with ".." cannot pass.
+fn check_asset(version: str, asset: std.json.DocNode) -> Answer {
+    let url = "${FILES}v$version/blood-slides-setup-$version.exe"
+    if text_in(asset, "browser_download_url") != url { return refused("The new version has a wrong download address.") }
+    let .Some(digest) = read_digest(text_in(asset, "digest")) else { return refused("The new version has no checksum.") }
+    Answer.Newer { release: Release { version: version.clone(), url, digest: move digest } }
+}
+
+// Find the setup file of a newer version by its name.
+fn find_asset(version: str, root: std.json.DocNode) -> Answer {
+    let name = "blood-slides-setup-$version.exe"
+    if root.get("assets") is .Some(assets) && assets.is_array() {
+        for i in 0..assets.len() {
+            if assets.at(i) is .Some(asset) && text_in(asset, "name") == name { return check_asset(version, asset) }
+        }
+    }
+    refused("The new version has no setup file.")
+}
+
+// Read the answer of the API for the program version `current`.
+// An equal or older version is never an update.
+pub fn read_answer(bytes: [u8], current: str) -> Answer {
+    let parsed = try std.json.Doc.parse_bytes(bytes)
+    let .Ok(doc) = move parsed else { return refused("GitHub gave a damaged answer.") }
+    let root = doc.root()
+    let tag = text_in(root, "tag_name")
+    if !tag.starts_with("v") { return refused("GitHub gave an answer without a version.") }
+    let version = tag[1..tag.len()].clone()
+    if read_version(version).is_none() { return refused("GitHub gave an answer without a version.") }
+    if !is_newer(version, current) { return .Current }
+    find_asset(version, root)
+}

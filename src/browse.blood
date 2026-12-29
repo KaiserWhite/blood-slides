@@ -127,12 +127,13 @@ fn open_photo(move photo: slides.neighbors.Photo, mut s: State) -> Media {
     Media { path: photo.path.clone(), head: photo.head, photo: .Some(move photo) }
 }
 
-// Close the open file. The window is then empty. The controls keep their state.
+// Close the open file. The window is then empty. The controls and the update keep their state.
 fn close_file(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
     media = Media {}
     clear_picture(mut r, mut s)
     let desk = std.mem.replace(mut s.desk, slides.controls.Desk {})
-    s = State { stage: s.stage, desk: move desk }
+    let news = std.mem.replace(mut s.news, slides.update.News {})
+    s = State { stage: s.stage, desk: move desk, news: move news }
 }
 
 // Close the open file and open the file at `folder.at`. The new file starts with a new state.

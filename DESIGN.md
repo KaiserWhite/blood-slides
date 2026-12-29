@@ -47,7 +47,7 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - The window title shows the file name and the position: `img2.jpg (2 of 7)`.
 - The program does not play videos. The list skips them. A video that the user opens shows the message for an unsupported file.
 - A pointer movement shows the toolbar and the film strip. They hide after 2.5 seconds without movement. They stay while the pointer is on them and while the user drags the picture.
-- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen, open, edit, slideshow, copy, move, delete. The edit button is gray when the panel cannot open. An empty space of 12 units separates the delete button. A window that is too narrow for all buttons hides the last three.
+- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen, open, edit, slideshow, update, copy, move, delete. The edit button is gray when the panel cannot open. An empty space of 12 units separates the delete button. A window narrower than 616 units hides the update button. A window narrower than 576 units also hides the last three.
 - The film strip shows the files around the open file. A click opens a file. The wheel over the strip scrolls it and does not zoom. When another file opens, the strip moves to it.
 - `F` keeps the film strip visible. `F` again lets it hide. A folder with one file has no strip.
 - A dropped file replaces the current file, and its folder becomes the list. The view starts fitted again. With many files, the program opens the first one.
@@ -73,6 +73,18 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - An action applies only to the file on the screen. A held Delete key deletes one file only. The window ignores new actions while Windows asks a question. It ignores all keys and clicks while a dialog for a folder or a file is open.
 - The folder dialog starts at the last chosen folder until the program ends.
 - Load the code for these actions at the first use.
+
+## Update rules
+- An installed copy checks once a day, 1 second after the first picture or the empty window shows. An open program looks at the clock each hour. Other copies check only after `Ctrl+U` or the button.
+- A check never blocks the window. The automatic check shows nothing when there is no update, no network or an error.
+- A manual check always gives a message. The window title shows a manual check and a download.
+- The program never installs without a question. "Later" is the first choice, because the question can come while the user presses keys.
+- A question waits for the end of the slideshow, the edit panel, a dialog, a file action and a drag.
+- Windows draws the question and the messages, so they need no text memory of `pkg/ui`.
+- The program accepts only a newer version, only from the fixed release address, only over HTTPS, and only with a correct SHA-256. No option or variable changes the address.
+- The program holds the checked file open until the setup starts, so no other program can change it.
+- The largest API answer is 1 MB. The largest setup file is 64 MB.
+- The SHA-256 comes from GitHub, the same place as the file. It finds a damaged download. It does not protect against a stolen GitHub account.
 
 ## Edit rules
 - The original file never changes. A save always makes a new file next to it, with the first free name: `photo (edited).jpg`, `photo (edited 2).jpg`.

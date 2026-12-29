@@ -12,7 +12,7 @@ namespace slides.main
 // `Stir` is a pointer movement. `Gone` means that the pointer left the window. `Rest` is the time to hide.
 // `Tock` wakes the main loop while thumbnails load. `Pick` opens a file of the film strip. `Roll` scrolls the strip.
 // `Pin` keeps the strip visible or lets it hide. `Full` switches full screen.
-// `Show` is a wish for the slideshow (src/slideshow.blood).
+// `Show` is a wish for the slideshow (src/slideshow.blood). `Update` checks for a new version (src/updater.blood).
 @derive(Copy)
 pub enum Act {
     Stir { x: f32, y: f32 }
@@ -24,6 +24,7 @@ pub enum Act {
     Pin
     Full
     Show { cue: slides.show.Cue }
+    Update
 }
 
 fn act(a: Act) -> Msg { Msg.Act { act: a } }
@@ -73,6 +74,9 @@ fn do_act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) {
         }
         .Full => cmds.fullscreen()
         .Show { cue } => take_cue(mut s, cue)
+        .Update => {
+            s.news.wanted = true
+        }
     }
 }
 
@@ -185,6 +189,7 @@ fn draw_dock(s: State, mut v: ui.View<Msg>) {
         tool(mut v, "open", "Open a file", slides.icons.open, wish(.Open))
         gray_tool(mut v, "edit", "Edit a copy", slides.icons.edit, can_edit(s), change(.Open))
         gray_tool(mut v, "show", "Slideshow", slides.icons.play, can_show(s), cue(.Start))
+        if slides.controls.shows_update_button(s.stage) { tool(mut v, "update", "Check for an update", slides.icons.update, act(.Update)) }
         if slides.controls.shows_file_buttons(s.stage) { draw_file_tools(mut v) }
     }
     v.on_input { move e => block_press(e) }

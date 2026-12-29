@@ -4,17 +4,26 @@ A small, fast viewer for pictures and GIFs on Windows. It does not play videos.
 Open one picture, for example with the button in the empty window. Then move through its folder with the arrow keys or the mouse.
 
 ## Install
-1. Build the program: `npm run build`
-2. Install it for your Windows account: `powershell -ExecutionPolicy Bypass -File install.ps1`
+1. Download `blood-slides-setup-<version>.exe` from https://github.com/KaiserWhite/blood-slides-releases/releases
+2. Start the file. Windows can show the blue window "Windows protected your PC", because the file has no paid signature. Click "More info", and then "Run anyway". Do this only for a file from the address above.
 3. Open Settings > Apps > Default apps > Blood-slides, and choose the file types.
 
-The installer needs no administrator rights. It does not change the default viewer itself, because Windows lets only the user do this.
-Run it again after a new build. Close the program first.
+The setup needs no administrator rights. It does not change the default viewer itself, because Windows lets only the user do this.
+
+## Updates
+An installed copy asks GitHub for a new version once a day. It sends no data about you or your pictures.
+When a new version exists, the program asks you. "Update now" downloads the new version, checks its SHA-256, closes the program, installs the new version and starts it again. "Later" asks again at the next daily check.
+Press `Ctrl+U` or the button with the down arrow to check now.
 
 ## Remove
-`powershell -ExecutionPolicy Bypass -File uninstall.ps1`
+Open Settings > Apps > Installed apps > Blood-slides, and choose Uninstall. Your pictures stay.
 
-This removes the program, its Start menu shortcut and its registry entries. Your pictures stay.
+## Install from the source code
+1. Build the program: `npm run build`
+2. Install it for your Windows account: `powershell -ExecutionPolicy Bypass -File install.ps1`
+
+Close the program before you install a new build. This copy does not check for updates by itself. `Ctrl+U` still works, and the update replaces this copy.
+To remove this copy: `powershell -ExecutionPolicy Bypass -File uninstall.ps1`
 
 ## File types
 JPEG, PNG, GIF, BMP, WebP, TIFF, HEIC, QOI, PPM and the RAW files of many cameras (DNG, CR2, CR3, NEF, ARW, ORF, RW2, RAF).
@@ -38,6 +47,7 @@ Windows needs its own codecs for HEIC and RAW. The Microsoft Store has them: "HE
 | F7 | Copy the file to a folder |
 | F8 | Move the file to a folder |
 | `Ctrl+C` | Put the file on the clipboard |
+| `Ctrl+U` | Check for an update |
 | Escape | Close the edit panel, or the program |
 
 Move the mouse to see the toolbar and the film strip.

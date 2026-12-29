@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.2 (2026-12-29)
+Purpose: install the program with one file, and get a new version without a manual build or copy.
+
+### Added
+- Setup program (`installer/blood-slides.iss`, `tools/installer.mjs`). `npm run installer` builds one `.exe` file. It installs for the current user and needs no administrator rights.
+- Check for a new version (`src/update.blood`, `src/updater.blood`, `win/update.c`, `win/https.c`). An installed copy checks GitHub once a day and asks before it installs. `Ctrl+U` and a toolbar button check now.
+- SHA-256 check of the downloaded setup file. The program deletes a file that does not match.
+- `tools/release.mjs`. Purpose: publish the setup file. Without `--yes`, it only prints what it would do.
+- `tests/update_check.blood` and `tools/update.py`. Purpose: check the download, the dialogs and the daily check on a hidden desktop. `npm test` does not run them.
+
+### Changed
+- The version number is in `package.blood` and in `src/update.blood`. `tools/installer.mjs` stops when they differ.
+- The toolbar has one more button. A window narrower than 616 units hides it first, so the file buttons stay as before.
+
+### Decisions
+- Releases are in a separate public repo. Purpose: the program needs no password, and the source code stays private.
+- The public text of a release is the "Purpose:" line of its section here. The rest names files of the private repo.
+- WinHTTP and BCrypt of Windows do the network and the SHA-256. Windows loads them at the first check.
+- The program looks at the clock each hour while it is open. Purpose: a window that stays open for days also finds a new version.
+
+### Measured
+- Private bytes of an empty window: 91 MB without a check, 93 MB after a silent check. A check with `Ctrl+U` and its message also adds about 2 MB.
+
+### Known limits
+- The setup file has no signature. Windows shows a warning after a download with a web browser.
+- After an update, the program starts with an empty window. It does not open the last picture again.
+- The setup file of a finished update stays in the folder for temporary files.
+- An update closes all open Blood-slides windows. An edit that is not saved in a different window is lost.
+
 ## 0.2.1 (2026-12-29)
 Purpose: watch the pictures of a folder without a key press for each one.
 
