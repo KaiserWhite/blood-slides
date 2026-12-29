@@ -5,8 +5,9 @@ namespace slides.folder
 
 // The file name endings of pictures. The list skips all other files.
 // The second line has phone and web formats. The other lines have RAW files of cameras.
-const PICTURE_ENDINGS: [str; 45] = [
-    "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "dib", "tif", "tiff", "ico"
+// install.ps1 registers a part of this list.
+const PICTURE_ENDINGS: [str; 47] = [
+    "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "dib", "tif", "tiff", "ico", "qoi", "ppm"
     "webp", "heic", "heif", "hif", "avif", "jxr", "wdp", "jxl"
     "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "ori", "rw2", "raw", "rwl"
     "raf", "pef", "ptx", "srw", "x3f", "3fr", "fff", "iiq", "erf", "kdc", "dcr", "mrw"
@@ -198,6 +199,13 @@ pub fn step_from(at: u64, count: u64, step: Step) -> u64 {
         .First => 0
         .Last => count - 1
     }
+}
+
+// Remove the open file from the list. The next file becomes the open file. The list wraps at its end.
+pub fn remove_open(mut folder: Folder) {
+    let gone = try folder.names.remove(folder.at)
+    if gone.is_err() { return }
+    if folder.at >= folder.names.len() { folder.at = 0 }
 }
 
 // Make the window title, for example `img2.jpg (2 of 7)`.

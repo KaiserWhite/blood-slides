@@ -64,6 +64,12 @@ test "the helper decodes two neighbors, and other photos leave the memory" {
     }
 }
 
+test "a deleted file leaves the memory" {
+    let near = Near { held: [Photo { path: "a.jpg" }, Photo { path: "b.jpg" }] }
+    release(mut near, "a.jpg")
+    assert near.held.len() == 1 && near.held[0].path == "b.jpg"
+}
+
 // The file has the start of an MP4 file, then many zeros.
 test "a large file of an unknown kind does not enter memory" {
     provide { std.sys.Host, slides.native.Codec } {

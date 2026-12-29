@@ -30,11 +30,25 @@ pub const BUTTON: f32 = 36.0
 pub const BUTTON_GAP: f32 = 4.0
 pub const DOCK_PAD: f32 = 6.0
 pub const DOCK_H: f32 = 48.0
-const BUTTONS: f32 = 7.0
+// The toolbar has 7 buttons for the view, then 3 for the file: copy, move, delete.
+// `APART` is an empty space before the delete button. It has a gap on both sides.
+const VIEW_BUTTONS: f32 = 7.0
+const FILE_BUTTONS: f32 = 3.0
+pub const APART: f32 = 12.0
+
+// The width of the toolbar.
+fn dock_width(with_files: bool) -> f32 {
+    let step = BUTTON + BUTTON_GAP
+    let short = VIEW_BUTTONS * step - BUTTON_GAP + 2.0 * DOCK_PAD
+    if with_files { short + FILE_BUTTONS * step + APART + BUTTON_GAP } else { short }
+}
+
+// Report whether the window has room for the file buttons. In a narrow window, only the keys do these actions.
+pub fn shows_file_buttons(stage: slides.view.Stage) -> bool { stage.w >= dock_width(true) + 2.0 * EDGE }
 
 // The toolbar.
 pub fn dock_box(stage: slides.view.Stage) -> slides.view.Frame {
-    let w = BUTTONS * BUTTON + (BUTTONS - 1.0) * BUTTON_GAP + 2.0 * DOCK_PAD
+    let w = dock_width(shows_file_buttons(stage))
     slides.view.Frame { x: (stage.w - w) / 2.0, y: stage.h - EDGE - DOCK_H, w, h: DOCK_H }
 }
 

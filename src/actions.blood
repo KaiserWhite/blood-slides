@@ -1,0 +1,103 @@
+// File actions: delete, copy to a folder, move to a folder, and copy to the clipboard.
+// This file belongs to the same namespace as src/main.blood, which has `State`, `Msg` and the main loop.
+// Related: win/files.c does the work with the Windows shell. src/panel.blood has the buttons.
+// tests/files_check.blood checks the actions in the real window.
+//
+// A key or a button only stores a wish. The main loop fulfils it after the turn, because a Windows dialog
+// waits for the user.
+namespace slides.main
+
+// ---------------------------------------------------------------- wishes
+
+// What the user wants to do with the open file. `Clip` puts the file on the clipboard.
+@derive(Copy, Eq, Show)
+pub enum Wish { Nothing, Delete, Copy, Move, Clip }
+
+fn wish(w: Wish) -> Msg { Msg.File { wish: w } }
+
+// Bind the keys. `pkg/ui` gives the name `cmd` to the Ctrl key of Windows. 0x63 is the letter `c`.
+// win/drop.c stops the repeat of a held Delete key.
+fn bind_file_keys(mut v: ui.View<Msg>) {
+    v.key(.Delete, ui.Mods {}, wish(.Delete))
+    v.key(ui.KeyIn.F { n: 7 }, ui.Mods {}, wish(.Copy))
+    v.key(ui.KeyIn.F { n: 8 }, ui.Mods {}, wish(.Move))
+    v.key(ui.KeyIn.Char { ch: 0x63 }, ui.Mods { cmd: true }, wish(.Clip))
+}
+
+// Store a wish for the open file. The program must never act on a file that the user did not see:
+// - After an arrow key in the same turn, the next file is not on the screen yet. The wish does not count.
+// - The first wish of a turn counts. So Copy and then Delete does not become Delete alone.
+fn make_wish(mut s: State, w: Wish) {
+    if s.count == 0 || s.want != s.at || s.wish != .Nothing { return }
+    s.wish = w
+}
+
+// ---------------------------------------------------------------- before and after
+
+// Wait until the other two threads do not read the open file any more. Windows cannot move a file that is in use.
+// Each thread finishes at most one file. The main loop asks again for the files that did not start.
+fn free_file(mut shelf: Shelf, path: str, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    slides.neighbors.settle(mut shelf.near, path, jobs, done)
+    let _ = r.with_window(ui.app.MAIN) { mut w => slides.strip.settle(mut s.desk.strip, orders, thumbs, mut w) }
+}
+
+// Remove the open file from the list, release its picture and its thumbnail, and show the next file.
+// After the last file of the list, the first file comes. An empty list gives an empty window.
+fn drop_open(mut shelf: Shelf, path: str, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    media.photo = .None
+    slides.neighbors.release(mut shelf.near, path)
+    let at = shelf.folder.at
+    let _ = r.with_window(ui.app.MAIN) { mut w => slides.strip.remove(mut s.desk.strip, at, mut w) }
+    slides.folder.remove_open(mut shelf.folder)
+    if !shelf.folder.names.is_empty() { return open_listed(mut shelf, jobs, done, mut media, mut r, mut s) }
+    close_file(mut media, mut r, mut s)
+    r.invalidate(ui.app.MAIN)
+    r.wake_now()
+}
+
+// ---------------------------------------------------------------- do it
+
+// Ask for the folder. The dialog starts at the last folder, and `shelf.goal` remembers the new one.
+fn ask_goal(mut shelf: Shelf, take: bool) -> slides.native.Outcome needs { slides.native.Win } {
+    slides.native.pick_folder(if take { "Move to folder" } else { "Copy to folder" }, mut shelf.goal)
+}
+
+// Explain a failure in plain words.
+fn failure_text(w: Wish, code: i32) -> str {
+    let what = match w {
+        .Delete => "delete this file"
+        .Copy => "copy this file"
+        .Move => "move this file"
+        _ => "put this file on the clipboard"
+    }
+    "Blood-slides cannot $what. Windows error ${slides.native.code_text(code)}."
+}
+
+// Do what the user wants with the open file. The main loop calls this after each turn, before it opens
+// another file. After a cancel or a failure, nothing changes.
+fn serve_wish(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    let w = s.wish
+    if w == .Nothing { return }
+    s.wish = .Nothing
+    let path = slides.folder.path_at(shelf.folder, shelf.folder.at)
+    let takes = w == .Delete || w == .Move
+    let result = if w == .Copy || w == .Move { ask_goal(mut shelf, takes) } else { slides.native.Outcome.Done }
+    if result == .Done {
+        if takes { free_file(mut shelf, path, jobs, done, orders, thumbs, mut r, mut s) }
+        result = match w {
+            .Delete => slides.native.delete_file(path)
+            .Clip => slides.native.clip_file(path)
+            _ => slides.native.send_file(path, shelf.goal, takes)
+        }
+    }
+    finish_wish(w, result, path, mut shelf, jobs, done, mut media, mut r, mut s)
+}
+
+// Show the result of an action: the next file, a message, or no change.
+fn finish_wish(w: Wish, result: slides.native.Outcome, path: str, mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    match result {
+        .Done if w == .Delete || w == .Move => drop_open(mut shelf, path, jobs, done, mut media, mut r, mut s)
+        .Failed { code } => slides.native.tell(failure_text(w, code))
+        _ => {}
+    }
+}

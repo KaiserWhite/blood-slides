@@ -215,3 +215,32 @@ pub fn clean(mut strip: Strip, jobs: std.sync.Channel<Job>, mut w: ui.Window) ne
     strip.edition += 1
     strip.stale = false
 }
+
+// ---------------------------------------------------------------- a file that is gone
+
+// Wait until the thread reads no file. src/actions.blood calls this before a delete or a move.
+// The thread runs when `asked` has a file, because only a visible strip asks (src/panel.blood, `serve_strip`).
+pub fn settle(mut strip: Strip, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, mut w: ui.Window) needs { ui.WindowHost } {
+    clean(mut strip, jobs, mut w)
+    withdraw(mut strip, jobs)
+    while !strip.asked.is_empty() {
+        let given = try done.recv()
+        let .Ok(one) = move given else { return }
+        accept(mut strip, move one, strip.middle, mut w)
+    }
+}
+
+// Take the thumbnail of one file out of the list. Each later file moves one place forward.
+// Call `settle` first: a thumbnail that arrives later would have the old place.
+pub fn take_out(mut strip: Strip, at: u64) -> Option<ui.ImageId> {
+    let gone: Option<ui.ImageId> = .None
+    for t in strip.thumbs { if t.at == at { gone = .Some(t.image) } }
+    strip.thumbs.retain { t => t.at != at }
+    for i in 0..strip.thumbs.len() { if strip.thumbs[i].at > at { strip.thumbs[i].at -= 1 } }
+    gone
+}
+
+// Release the thumbnail of a file that is gone.
+pub fn remove(mut strip: Strip, at: u64, mut w: ui.Window) needs { ui.WindowHost } {
+    if take_out(mut strip, at) is .Some(image) { w.release_image(image) }
+}

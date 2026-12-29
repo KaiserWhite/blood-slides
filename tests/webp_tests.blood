@@ -143,6 +143,34 @@ test "a clear, a replace and a blend" {
     assert is_at(r, 0, 0, RED) && is_at(r, 2, 0, RED)
 }
 
+// Report whether each pixel of the canvas is opaque.
+fn has_no_hole(r: Reader) -> bool {
+    for i in 0..r.canvas.pixels.len() / 4 { if r.canvas.pixels[i * 4 + 3] != 255 { return false } }
+    true
+}
+
+// The program does not mix a frame when `opaque` is true. A wrong `true` would show a wrong color.
+test "the reader knows when a canvas is opaque" {
+    let half: [u8; 4] = [0, 0, 255, 128]
+    let small = Area { x: 0, y: 0, w: 2, h: 2 }
+    let out = start_file(0)
+    // Solid, a blend on it, a cleared area, a frame beside the hole, solid again, and a hole from a replace.
+    put_frame(mut out, full(), 40, 0, RED)
+    put_frame(mut out, small, 40, 0, half)
+    put_frame(mut out, small, 40, 1, BLUE)
+    put_frame(mut out, Area { x: 2, y: 0, w: 1, h: 1 }, 40, 0, BLUE)
+    put_frame(mut out, full(), 40, 0, RED)
+    put_frame(mut out, small, 40, 2, half)
+    finish(mut out)
+    let r = open(out)?
+    for _play in 0..2 {
+        for want in [true, true, true, false, true, false] {
+            let _ = next(out, mut r)?
+            assert r.opaque == want && has_no_hole(r) == want
+        }
+    }
+}
+
 // ---------------------------------------------------------------- damaged files
 
 // Open a file and draw up to 6 frames. A failure is a good result here. A crash is not.

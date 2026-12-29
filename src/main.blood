@@ -2,7 +2,8 @@
 // Related: src/view.blood has the fit and zoom math. src/picture.blood decodes the file.
 // src/neighbors.blood decodes the next and the previous file on a second thread.
 // src/browse.blood has the arrow keys, the mouse drag and the view keys. It belongs to this namespace.
-// src/panel.blood has the toolbar and the film strip. It belongs to this namespace too.
+// src/panel.blood has the toolbar and the film strip. src/actions.blood has delete, copy and move.
+// Both belong to this namespace too. src/mix.blood mixes transparent pixels with the stage color.
 // src/orient.blood turns pixels. src/native.blood calls Windows for HEIC, RAW, thumbnails, and drag and drop.
 //
 // Use: blood-slides.exe <file> [--report]
@@ -14,7 +15,7 @@ namespace slides.main
 
 // Everything the user can do, and the frame timer.
 // src/browse.blood handles `Go` (another file), `Hold` (mouse drag) and `Look` (zoom keys and turns).
-// src/panel.blood handles `Act` (the controls).
+// src/panel.blood handles `Act` (the controls). src/actions.blood handles `File` (delete, copy, move).
 @derive(Copy)
 pub enum Msg {
     Resized { info: ui.WindowInfo }
@@ -24,6 +25,7 @@ pub enum Msg {
     Hold { hand: Hand }
     Look { look: Look }
     Act { act: Act }
+    File { wish: Wish }
     Close
 }
 
@@ -32,6 +34,7 @@ pub enum Msg {
 // `turns` counts the turns of the user to the right, from 0 to 3.
 // `at` is the place of the open file in a list of `count` files. An arrow key changes `want`.
 // Then `open_wanted` opens that file. `held` is true while the user drags from `hand_x`, `hand_y`.
+// `wish` is a file action that the main loop must do after this turn (see src/actions.blood).
 // `desk` is the state of the controls (see src/controls.blood). It stays when another file opens.
 pub struct State {
     src: slides.view.Extent = slides.view.Extent {}
@@ -49,6 +52,7 @@ pub struct State {
     held: bool = false
     hand_x: f32 = 0.0
     hand_y: f32 = 0.0
+    wish: Wish = .Nothing
     desk: slides.controls.Desk = slides.controls.Desk {}
 }
 
@@ -69,7 +73,9 @@ pub struct Media {
 // ---------------------------------------------------------------- draw
 
 // Near-black from DESIGN.md, and a quiet gray for messages.
-fn stage_color() -> ui.Color { ui.Color.srgb(10, 10, 12, 1.0) }
+fn stage_color() -> ui.Color {
+    ui.Color.srgb(slides.mix.stage_part(16), slides.mix.stage_part(8), slides.mix.stage_part(0), 1.0)
+}
 fn message_color() -> ui.Color { ui.Color.srgb(170, 170, 176, 1.0) }
 
 // Draw the picture at its frame. The layout has no "x, y" setting, so three boxes do the work:
@@ -121,6 +127,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, Msg.Close)
     bind_keys(mut v)
     bind_panel_keys(mut v)
+    bind_file_keys(mut v)
 }
 
 // ---------------------------------------------------------------- update
@@ -145,6 +152,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Hold { hand } => move_hand(mut s, hand)
         .Look { look } => change_look(mut s, look)
         .Act { act } => do_act(mut s, act, mut cmds)
+        .File { wish } => make_wish(mut s, wish)
         .Close => cmds.quit()
     }
 }
@@ -230,7 +238,13 @@ fn refresh_still(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s
 fn refresh_movie(mut movie: slides.picture.Movie, again: bool, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } fails { image.Error } {
     if !s.tick && !again { return }
     if s.tick { advance_movie(mut movie, mut s)? }
-    slides.picture.with_frame(movie) { canvas => upload_turned(mut r, mut s, canvas, slides.orient.Pose { turns: s.turns }) }
+    let pose = slides.orient.Pose { turns: s.turns }
+    // The canvas must keep its transparent pixels for the next frame. So only a copy is mixed with the stage.
+    if slides.picture.is_opaque(movie) {
+        slides.picture.with_frame(movie) { canvas => upload_turned(mut r, mut s, canvas, pose) }
+    } else {
+        upload_turned(mut r, mut s, slides.picture.mixed_frame(movie)?, pose)
+    }
 }
 
 // Draw the next frame in memory, and set the time for the one after it.
@@ -345,6 +359,7 @@ pub enum Until { Strip, Close }
 fn run_turns(talk: bool, until: Until, mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, slides.native.Native } {
     let waiting = talk && s.picture.is_none()
     while true {
+        serve_wish(mut shelf, jobs, done, orders, thumbs, mut media, mut r, mut s)
         prepare(mut shelf, jobs, done, mut media, mut r, mut s)
         if until == .Strip && slides.controls.strip_shows(s.desk) { return true }
         serve_strip(shelf.folder, orders, thumbs, mut r, mut s)

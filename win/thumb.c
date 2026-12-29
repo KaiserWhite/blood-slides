@@ -22,20 +22,6 @@ static HRESULT start_com(void) {
     return hr;
 }
 
-// Make a full path. The Windows shell accepts neither a short path nor the `/` sign. The caller must `free` it.
-static wchar_t *full_path(const uint8_t *path, size_t len) {
-    wchar_t *wide = slides_wide(path, len);
-    if (!wide) return NULL;
-    DWORD room = GetFullPathNameW(wide, 0, NULL, NULL);
-    wchar_t *full = room ? malloc(room * sizeof(wchar_t)) : NULL;
-    if (full && GetFullPathNameW(wide, room, full, NULL) == 0) {
-        free(full);
-        full = NULL;
-    }
-    free(wide);
-    return full;
-}
-
 // Ask Windows for the thumbnail. `THUMBNAILONLY` refuses the icon of the file type.
 static HRESULT get_bitmap(const wchar_t *path, UINT w, UINT h, HBITMAP *bitmap) {
     IShellItemImageFactory *maker = NULL;
@@ -107,7 +93,7 @@ int32_t slides_thumb(const uint8_t *path, size_t len, uint32_t w, uint32_t h, ui
     if (need == 0 || need > out_len || need > INT32_MAX || size_len < 2) return E_INVALIDARG;
     HRESULT hr = start_com();
     if (FAILED(hr)) return hr;
-    wchar_t *full = full_path(path, len);
+    wchar_t *full = slides_full_path(path, len);
     if (!full) return E_INVALIDARG;
     HBITMAP bitmap = NULL;
     hr = get_bitmap(full, w, h, &bitmap);

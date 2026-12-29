@@ -41,26 +41,39 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - The window title shows the file name and the position: `img2.jpg (2 of 7)`.
 - The program does not play videos. The list skips them. A video that the user opens shows the message for an unsupported file.
 - A pointer movement shows the toolbar and the film strip. They hide after 2.5 seconds without movement. They stay while the pointer is on them and while the user drags the picture.
-- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen.
+- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen, copy, move, delete. An empty space of 12 units separates the delete button. A window that is too narrow for all buttons hides the last three.
 - The film strip shows the files around the open file. A click opens a file. The wheel over the strip scrolls it and does not zoom. When another file opens, the strip moves to it.
 - `F` keeps the film strip visible. `F` again lets it hide. A folder with one file has no strip.
 - A dropped file replaces the current file, and its folder becomes the list. The view starts fitted again. With many files, the program opens the first one.
 - The Blood `image` package decodes a picture when it can. The Windows codecs decode the other kinds, such as HEIC and RAW.
 
+## File action rules
+- Delete moves the file to the Recycle Bin. F7 copies it to a folder. F8 moves it to a folder. `Ctrl+C` puts it on the clipboard.
+- The Windows shell does the work and asks its own questions. The program never replaces or permanently deletes a file without a question from Windows.
+- After a delete or a move, the next file shows. After the last file, the first file shows. An empty list gives an empty window.
+- A cancel changes nothing. A failure changes nothing and shows a message.
+- An action applies only to the file on the screen. A held Delete key deletes one file only. The window ignores new actions while Windows asks a question.
+- The folder dialog starts at the last chosen folder until the program ends.
+- Load the code for these actions at the first use.
+
+## Transparency
+- Mix transparent pixels with the stage color before the upload. Use the stored sRGB values, as web browsers do. `pkg/ui` mixes in linear light, which makes soft edges too bright.
+- Do not copy an opaque picture for this.
+
 ## Measured numbers
-Release build, 2026-12-28, 1280 x 800 window at 100% display scale. Middle value of 5 runs.
+Release build, 2026-12-29, 1280 x 800 window at 100% display scale. Middle value of 5 runs.
 Measure again with `node tools/measure.mjs --runs 5 --wait 2 empty <files>`.
 
 | Case | Private bytes | Working set | Window open | First picture |
 |---|---|---|---|---|
-| Empty window | 87 MB | 74 MB | 176 ms | - |
-| 24 MP JPEG, 1 MB file | 120 MB | 106 MB | 167 ms | 266 ms |
-| 24 MP JPEG, 10 MB file | 123 MB | 102 MB | 164 ms | 394 ms |
-| Animated GIF, 320 x 240 | 98 MB | 90 MB | 157 ms | 162 ms |
-| HEIC, 1280 x 854 | 115 MB | 103 MB | 255 ms | 338 ms |
-| Text message for an unsupported file | 144 MB | 113 MB | 187 ms | - |
+| Empty window | 87 MB | 74 MB | 172 ms | - |
+| 24 MP JPEG, 1 MB file | 120 MB | 106 MB | 164 ms | 258 ms |
+| 24 MP JPEG, 10 MB file | 123 MB | 102 MB | 186 ms | 421 ms |
+| Animated GIF, 320 x 240 | 105 MB | 96 MB | 165 ms | 169 ms |
+| HEIC, 1280 x 854 | 115 MB | 103 MB | 256 ms | 349 ms |
+| Text message for an unsupported file (2026-12-28) | 144 MB | 113 MB | 187 ms | - |
 
-The memory includes the two neighbors in the folder of the file.
+The memory includes the two neighbors in the folder of the file. One neighbor of the GIF is the 24 MP JPEG.
 The time starts before Windows creates the process. It ends when the program gives the frame to Windows.
 
 ### Animated WebP

@@ -141,7 +141,9 @@ fn draw_area(pixels: [u8], mut canvas: [u8], wide: u64, area: Area, blend: bool)
 // `old` is the area to clear before the next frame.
 // `plays` is the number of plays in the file, and 0 means "without end". `played` counts the finished plays.
 // `part` holds the pixels of a frame that does not replace the full canvas.
+// `opaque` is true when the canvas certainly has no transparent pixels. Then the program need not look at them.
 pub struct Reader {
+    opaque: bool = false
     canvas: image.Image
     part: Vec<u8> = []
     at: u64 = FIRST
@@ -162,6 +164,13 @@ pub fn open(bytes: [u8]) -> Reader fails { image.Error } {
     }
 }
 
+// Report whether the canvas is opaque after the next frame. `full` is true for a frame that covers the canvas.
+// A smaller frame keeps an opaque canvas opaque, except when an area was cleared or the frame puts transparent pixels there.
+priv fn stays_opaque(r: Reader, full: bool, alpha: bool, blend: bool) -> bool {
+    if full && !alpha { return true }
+    r.opaque && r.old.w == 0 && (blend || !alpha)
+}
+
 // Decode one frame and draw it on the canvas. A frame that replaces the full canvas needs no second buffer.
 fn draw_frame(bytes: [u8], chunk: Chunk, mut r: Reader) -> u32 fails { image.Error } {
     let (wide, high) = (r.canvas.w.to_u64(), r.canvas.h.to_u64())
@@ -170,7 +179,9 @@ fn draw_frame(bytes: [u8], chunk: Chunk, mut r: Reader) -> u32 fails { image.Err
     let alpha = has_alpha(data)
     let still = still_file(data, frame.area, alpha)
     let blend = frame.blend && alpha
-    if !blend && frame.area.w == wide && frame.area.h == high {
+    let full = frame.area.w == wide && frame.area.h == high
+    r.opaque = stays_opaque(r, full, alpha, blend)
+    if !blend && full {
         r.canvas.pixels.clear()
         let _ = image.decode_into(still, slides.picture.limits(), mut r.canvas.pixels)?
     } else {
@@ -189,6 +200,7 @@ fn rewind(mut r: Reader) {
     clear_area(mut r.canvas.pixels, all.w, all)
     r.at = FIRST
     r.old = Area {}
+    r.opaque = false
 }
 
 // Draw the next frame and give its time in milliseconds, as the file has it.

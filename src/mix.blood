@@ -1,0 +1,19 @@
+// Transparent pictures: mix the pixels with the stage color before the upload.
+// `pkg/ui` mixes in linear light, so soft edges look too bright. Web browsers mix the stored color values.
+// The functions here do the same as a browser. The result has no transparent pixels, so `pkg/ui` does not mix it.
+// Related: src/neighbors.blood mixes still pictures. src/main.blood mixes the frames of a GIF or a WebP.
+// tests/mix_tests.blood and tests/mix_check.blood test this file.
+namespace slides.mix
+
+// The stage color from DESIGN.md as 0xRRGGBB. `stage_color` in src/main.blood uses it too.
+pub const STAGE: u32 = 0x0A0A0C
+
+// Give one color of the stage. `shift` is 16 for red, 8 for green and 0 for blue.
+pub fn stage_part(shift: u32) -> u8 { ((STAGE >> shift) & 255).to_u8() }
+
+// Mix a still picture with the stage. An opaque picture comes back without a copy.
+// The check for opaque pixels reads several gigabytes in one second.
+pub fn on_stage(move picture: image.Image) -> image.Image fails { image.Error } {
+    if image.opaque_fast(picture.pixels) { return picture }
+    image.flatten_rgba(picture, STAGE)?
+}

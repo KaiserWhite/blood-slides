@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.0 (2026-12-29)
+Purpose: use Blood-slides as the default picture viewer of Windows.
+
+### Added
+- File actions (`src/actions.blood`, `win/files.c`). Purpose: clean up a folder while you look at it. Delete moves the file to the Recycle Bin. F7 copies and F8 moves the file to a folder. `Ctrl+C` puts the file on the clipboard.
+- Toolbar buttons for copy, move and delete. The delete button has a space before it. Purpose: a click on an arrow button must not delete a file.
+- `install.ps1` and `uninstall.ps1`. Purpose: show the program in "Open with" and in Settings > Default apps. The installer records each registry key and folder that it makes, so the uninstaller removes only those.
+- `README.md`. Purpose: explain the keys and the installation.
+- QOI and PPM files are in the folder list.
+- `tests/files_check.blood` and `tests/mix_check.blood`. Purpose: check the file actions and the colors in the real window. `npm test` does not run them.
+
+### Changed
+- Transparent pixels are mixed with the stage color before the upload (`src/mix.blood`). Purpose: soft edges and shadows look the same as in a web browser. The largest difference in the test pictures is 0.
+
+### Fixed
+- After a delete or a move, the program releases the picture and the thumbnail of the file. A deleted file cannot show again.
+
+### Decisions
+- The Windows shell does each file action. Purpose: the questions, the progress and Undo are the same as in File Explorer. Windows asks before it replaces a file, and it warns before it deletes a file that cannot go to the Recycle Bin.
+- `win/files.c` opens the folder dialog itself. `ui.desktop` of Blood has this function, but a program with `ui.desktop` does not link on Windows. The compiler refuses `win/desktop_win.c`: "inline assembly keyword `__asm__` is not allowed on MSVC x86 targets".
+- The window ignores the delete, copy and move commands and mouse clicks while Windows asks a question about a file. Purpose: a late key press must not delete the next file.
+
+### Known limits
+- The RAW types except DNG were not tested with a camera file. Windows reports a codec for each type.
+- The program has no icon. Its files show the picture icon of Windows.
+
 ## 0.0.5 (in progress, 2026-12-28)
 Purpose: an animated WebP moves, as a GIF does.
 
@@ -18,7 +44,7 @@ Purpose: an animated WebP moves, as a GIF does.
 - The program ignores the background color of the file, as web browsers do.
 - A file that ends too early shows the message for a damaged file. It does not show its first frames.
 - Damage in a later frame stops the animation at the last good frame. No message shows.
-- `pkg/ui` mixes half-transparent pixels in linear light. Web browsers do not. Soft edges and shadows of a PNG or WebP look brighter than in other viewers. The next job must fix this.
+- `pkg/ui` mixes half-transparent pixels in linear light. Web browsers do not. Soft edges and shadows of a PNG or WebP look brighter than in other viewers. Version 0.1.0 fixes this.
 
 ## 0.0.4 (in progress, 2026-12-28)
 Purpose: a picture and GIF viewer that is as small and efficient as possible, with controls for the mouse.
@@ -72,7 +98,7 @@ Purpose: open one file, then move through its folder with the keyboard. Show eac
 - The program does not read the orientation of PNG and WebP files.
 - The list does not change when another program adds or removes a file. Open the file again to read the folder again.
 - The first step after a fast key press can wait for the decode that runs at that time.
-- A file that another program deleted can still show once, from the picture that was decoded in advance. The delete command of job 1c must release that picture.
+- A file that another program deleted can still show once, from the picture that was decoded in advance. The delete command of version 0.1.0 releases that picture.
 
 ## 0.0.2 (in progress, 2026-12-28)
 Purpose: play videos, open HEIC and RAW, and open a file that the user drops on the window.

@@ -24,6 +24,19 @@ wchar_t *slides_wide(const uint8_t *text, size_t len) {
     return wide;
 }
 
+wchar_t *slides_full_path(const uint8_t *path, size_t len) {
+    wchar_t *wide = slides_wide(path, len);
+    if (!wide) return NULL;
+    DWORD room = GetFullPathNameW(wide, 0, NULL, NULL);
+    wchar_t *full = room ? malloc(room * sizeof(wchar_t)) : NULL;
+    if (full && GetFullPathNameW(wide, room, full, NULL) == 0) {
+        free(full);
+        full = NULL;
+    }
+    free(wide);
+    return full;
+}
+
 // ---------------------------------------------------------------- console output
 
 void slides_print(const uint8_t *text, size_t len) {

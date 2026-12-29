@@ -75,3 +75,31 @@ pub fn full(mut c: ui.canvas.Ctx, p: Pen) {
     path(mut c, p, [20.5, 3.5, 14.0, 10.0])
     path(mut c, p, [3.5, 20.5, 10.0, 14.0])
 }
+
+// A folder. `copy_to` and `move_to` draw a sign inside it.
+fn folder(mut c: ui.canvas.Ctx, p: Pen) {
+    path(mut c, p, [2.5, 20.0, 2.5, 4.0, 8.5, 4.0, 11.0, 7.0, 21.5, 7.0, 21.5, 20.0, 2.5, 20.0])
+}
+
+// A folder with a plus sign: the folder gets one more file.
+pub fn copy_to(mut c: ui.canvas.Ctx, p: Pen) {
+    folder(mut c, p)
+    path(mut c, p, [12.0, 10.5, 12.0, 16.5])
+    path(mut c, p, [9.0, 13.5, 15.0, 13.5])
+}
+
+// A folder with an arrow: the file goes there.
+pub fn move_to(mut c: ui.canvas.Ctx, p: Pen) {
+    folder(mut c, p)
+    path(mut c, p, [7.5, 13.5, 16.0, 13.5])
+    path(mut c, p, [13.0, 10.5, 16.0, 13.5, 13.0, 16.5])
+}
+
+// A waste bin with a lid.
+pub fn delete(mut c: ui.canvas.Ctx, p: Pen) {
+    path(mut c, p, [3.0, 6.0, 21.0, 6.0])
+    path(mut c, p, [8.0, 6.0, 8.0, 2.5, 16.0, 2.5, 16.0, 6.0])
+    path(mut c, p, [5.0, 6.0, 6.0, 21.5, 18.0, 21.5, 19.0, 6.0])
+    path(mut c, p, [10.0, 11.0, 10.0, 16.5])
+    path(mut c, p, [14.0, 11.0, 14.0, 16.5])
+}

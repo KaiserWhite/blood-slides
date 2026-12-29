@@ -1,7 +1,7 @@
 // The package file for Blood-slides. After you change `deps`, run: node tools/blood.mjs pkg lock
 Package {
     name: "slides"
-    version: "0.0.5"
+    version: "0.1.0"
     entry: "slides.main.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -12,14 +12,14 @@ Package {
     // The files tests/*_check.blood are programs, so they belong to the second batch.
     batches: [
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["tests/*_tests.blood"] }
-        Batch { name: "app", include: ["src/*.blood", "tests/window_check.blood", "tests/browse_check.blood", "tests/controls_check.blood", "tests/webp_check.blood"] }
+        Batch { name: "app", include: ["src/*.blood", "tests/window_check.blood", "tests/browse_check.blood", "tests/controls_check.blood", "tests/webp_check.blood", "tests/files_check.blood", "tests/mix_check.blood"] }
     ]
     // `/SUBSYSTEM:WINDOWS` makes a window program. Explorer then opens no console window.
     // win/native.h describes the C functions. src/native.blood calls them.
     ffi: Ffi {
         symbols: ["slides_*"]
         windows: Link {
-            c_sources: ["win/text.c", "win/wic.c", "win/thumb.c", "win/drop.c"]
+            c_sources: ["win/text.c", "win/wic.c", "win/thumb.c", "win/drop.c", "win/files.c"]
             include_dirs: ["win"]
             libs: ["windowscodecs", "ole32", "shell32", "user32", "gdi32", "uuid"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]

@@ -102,7 +102,9 @@ fn change_look(mut s: State, look: Look) {
 // ---------------------------------------------------------------- open another file
 
 // The files around the open file: the list of the folder and the photos that are decoded in advance.
+// `goal` is the last folder for a copy or a move (see src/actions.blood).
 pub struct Shelf {
+    goal: str = ""
     folder: slides.folder.Folder = slides.folder.Folder {}
     near: slides.neighbors.Near = slides.neighbors.Near {}
 }
@@ -122,16 +124,20 @@ fn open_photo(move photo: slides.neighbors.Photo, mut s: State) -> Media {
     Media { path: photo.path.clone(), head: photo.head, photo: .Some(move photo) }
 }
 
-// Close the open file and open the file at `folder.at`. The new file starts with a new state,
-// but the controls keep their state.
-// A failure becomes a message. The list stays, so the arrow keys still work.
-// The old photo goes to `near`, because it is a neighbor of the new file after one step.
-fn open_listed(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
-    if std.mem.take(mut media.photo) is .Some(old) { shelf.near.held.push(move old) }
+// Close the open file. The window is then empty. The controls keep their state.
+fn close_file(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
     media = Media {}
     clear_picture(mut r, mut s)
     let desk = std.mem.replace(mut s.desk, slides.controls.Desk {})
     s = State { stage: s.stage, desk: move desk }
+}
+
+// Close the open file and open the file at `folder.at`. The new file starts with a new state.
+// A failure becomes a message. The list stays, so the arrow keys still work.
+// The old photo goes to `near`, because it is a neighbor of the new file after one step.
+fn open_listed(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    if std.mem.take(mut media.photo) is .Some(old) { shelf.near.held.push(move old) }
+    close_file(mut media, mut r, mut s)
     let path = slides.folder.path_at(shelf.folder, shelf.folder.at)
     let ready = slides.neighbors.take(mut shelf.near, path, jobs, done)
     media = if move ready is .Some(photo) { open_photo(move photo, mut s) } else { open_media(path, mut s) }

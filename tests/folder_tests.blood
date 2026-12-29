@@ -63,6 +63,18 @@ test "the steps wrap at both ends" {
     assert step_from(0, 1, .Next) == 0 && step_from(0, 0, .Last) == 0
 }
 
+test "after a delete, the next file is open, and the list wraps" {
+    let folder = folder_of("C:\\pics\\b.qoi", ["a.ppm", "b.qoi", "c.jpg"])
+    remove_open(mut folder)
+    assert folder.names == ["a.ppm", "c.jpg"] && title_of(folder) == "c.jpg (2 of 2)"
+    remove_open(mut folder)
+    assert title_of(folder) == "a.ppm (1 of 1)"
+    remove_open(mut folder)
+    assert folder.names.is_empty() && title_of(folder) == "Blood-slides"
+    remove_open(mut folder)
+    assert folder.names.is_empty() && folder.at == 0
+}
+
 test "a folder on the disk gives files, but no folders" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("slides")?

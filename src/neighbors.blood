@@ -9,11 +9,13 @@ namespace slides.neighbors
 
 // What the program must know about a picture before it decodes the pixels.
 // `wic` is true when the Windows codecs must decode the file. `moving` is true for a GIF and an animated WebP.
+// `clear` is true when the file can have transparent pixels.
 // `stored` is the size in the file. `pose` makes the stored pixels upright.
 @derive(Copy)
 pub struct Header {
     pub wic: bool = false
     pub moving: bool = false
+    pub clear: bool = false
     pub stored: slides.view.Extent = slides.view.Extent {}
     pub pose: slides.orient.Pose = slides.orient.Pose {}
 }
@@ -28,7 +30,8 @@ fn wic_header(path: str) -> Header needs { slides.native.Codec } fails { image.E
     if size.w.to_u64() * size.h.to_u64() > slides.picture.limits().max_pixels {
         fail image.Error.PixelLimit { w: size.w, h: size.h }
     }
-    Header { wic: true, stored: extent(size.w, size.h), pose: slides.orient.pose_of(size.orientation) }
+    // The Windows codecs do not tell here whether the file has transparent pixels. `on_stage` looks at the pixels.
+    Header { wic: true, clear: true, stored: extent(size.w, size.h), pose: slides.orient.pose_of(size.orientation) }
 }
 
 // This many bytes tell the kind of a file.
@@ -62,11 +65,18 @@ pub fn read_header(path: str, bytes: [u8]) -> Header needs { slides.native.Codec
     }
     let tag = if head.format == .Jpeg { slides.orient.jpeg_orientation(bytes) } else { 1 }
     let moving = head.format == .Gif || slides.webp.is_animated(bytes)
-    Header { moving, stored: extent(head.w, head.h), pose: slides.orient.pose_of(tag) }
+    Header { moving, clear: head.has_alpha, stored: extent(head.w, head.h), pose: slides.orient.pose_of(tag) }
+}
+
+// Decode a picture and mix its transparent pixels with the stage color (src/mix.blood).
+// This runs on the thread of the caller, so the helper also does the mix in advance.
+fn decode_bytes(path: str, bytes: [u8], head: Header, eighths: u32) -> image.Image needs { slides.native.Codec } fails { image.Error } {
+    let pixels = decode_plain(path, bytes, head, eighths)?
+    if head.clear { slides.mix.on_stage(move pixels)? } else { pixels }
 }
 
 // Decode a picture at `eighths`/8 of its size, with the Windows codecs or the `image` package.
-fn decode_bytes(path: str, bytes: [u8], head: Header, eighths: u32) -> image.Image needs { slides.native.Codec } fails { image.Error } {
+fn decode_plain(path: str, bytes: [u8], head: Header, eighths: u32) -> image.Image needs { slides.native.Codec } fails { image.Error } {
     if !head.wic { return slides.picture.decode_still(bytes, eighths)? }
     let w = slides.picture.reduced(head.stored.w.to_u32(), eighths)
     let h = slides.picture.reduced(head.stored.h.to_u32(), eighths)
@@ -168,16 +178,24 @@ fn pick(mut near: Near, path: str) -> Option<Photo> {
 // Get the photo of the file that the user wants now. When the helper already works on this file,
 // wait for it, because a second decode takes longer. Give nothing when the file has no photo.
 pub fn take(mut near: Near, path: str, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Photo>) -> Option<Photo> {
-    withdraw(mut near, jobs)
     collect(mut near, done)
-    while near.asked.contains(path) {
-        let given = try done.recv()
-        let .Ok(photo) = move given else { break }
-        accept(mut near, move photo)
-    }
+    settle(mut near, path, jobs, done)
     let .Some(photo) = pick(mut near, path) else { return .None }
     if photo.eighths == 0 { .None } else { .Some(move photo) }
 }
+
+// Wait until the helper does not read this file any more. src/actions.blood calls this before a delete or a move.
+pub fn settle(mut near: Near, path: str, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Photo>) {
+    withdraw(mut near, jobs)
+    while near.asked.contains(path) {
+        let given = try done.recv()
+        let .Ok(photo) = move given else { return }
+        accept(mut near, move photo)
+    }
+}
+
+// Release the photo of a file that is gone.
+pub fn release(mut near: Near, path: str) { near.held.retain { photo => photo.path != path } }
 
 // List the files that the program decodes in advance: the next file, then the previous file.
 pub fn around(folder: slides.folder.Folder) -> Vec<str> {

@@ -1,0 +1,35 @@
+// Tests for src/actions.blood: which wishes count, and the message after a failure.
+// These tests do not delete, copy or move files. tests/files_check.blood does that in the real window.
+namespace slides.main
+
+test "a wish counts for a file on the screen" {
+    let s = State { count: 3, at: 1, want: 1 }
+    make_wish(mut s, .Copy)
+    assert s.wish == .Copy
+    // The first wish of a turn counts.
+    make_wish(mut s, .Delete)
+    assert s.wish == .Copy
+}
+
+test "a wish does not count when the user cannot see the file" {
+    let empty = State {}
+    make_wish(mut empty, .Delete)
+    assert empty.wish == .Nothing
+    // The user pressed an arrow key, and the next file is not on the screen yet.
+    let moving = State { count: 3, at: 1, want: 2 }
+    make_wish(mut moving, .Delete)
+    assert moving.wish == .Nothing
+}
+
+test "a failure message names the action and the Windows error" {
+    assert failure_text(.Move, -2147024891) == "Blood-slides cannot move this file. Windows error 0x80070005."
+    assert failure_text(.Clip, -1) == "Blood-slides cannot put this file on the clipboard. Windows error 0xffffffff."
+}
+
+test "a narrow window has no file buttons" {
+    let narrow = slides.view.Stage { w: 380.0, h: 800.0, scale: 1.0 }
+    assert slides.controls.shows_file_buttons(wide()) && !slides.controls.shows_file_buttons(narrow)
+    let s = state_of(true, false)
+    s.stage = narrow
+    assert same_place(box_of(s, "dock"), slides.controls.dock_box(narrow))
+}

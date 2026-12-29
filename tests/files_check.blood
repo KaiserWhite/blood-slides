@@ -1,0 +1,234 @@
+// A check program for the file actions. It opens the real window, sends the keys to it, and looks at the disk.
+// It deletes, copies and moves only small pictures that it makes itself in the folder that you give.
+// `npm test` does not run it, because it needs a screen and puts files in the Recycle Bin. Run it by hand:
+//   node tools/blood.mjs run --release slides.files_check.main -- <empty folder> [clip]
+// Some steps open a Windows dialog. The line that starts with "press" tells you what to press.
+// With `clip`, the program also checks Ctrl+C. This step replaces the content of the clipboard.
+namespace slides.files_check
+
+// ---------------------------------------------------------------- the program under test
+
+// The state of the program, and the number of wrong results. The folder `from` has the pictures, and `to` is the goal.
+struct Bench {
+    s: slides.main.State = slides.main.State {}
+    media: slides.main.Media = slides.main.Media {}
+    shelf: slides.main.Shelf = slides.main.Shelf {}
+    from: str
+    to: str
+    bad: u64 = 0
+}
+
+// The queues between the threads (see src/main.blood, `show`).
+struct Lines {
+    jobs: std.sync.Channel<slides.neighbors.Job>
+    done: std.sync.Channel<slides.neighbors.Photo>
+    orders: std.sync.Channel<slides.strip.Job>
+    thumbs: std.sync.Channel<slides.strip.Done>
+}
+
+// Run the main loop for `ms` milliseconds. A dialog makes this time longer.
+fn spin(ms: u64, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let end = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < end {
+        slides.main.serve_wish(mut b.shelf, q.jobs, q.done, q.orders, q.thumbs, mut b.media, mut r, mut b.s)
+        slides.main.prepare(mut b.shelf, q.jobs, q.done, mut b.media, mut r, mut b.s)
+        slides.main.serve_strip(b.shelf.folder, q.orders, q.thumbs, mut r, mut b.s)
+        r.wake_now()
+        let _ = slides.main.turn(mut r, mut b.s)
+        std.sys.Clock.sleep(std.time.Duration { ns: 8_000_000 })
+    }
+}
+
+// Send a key and wait for the result. `mods` is 1 for Ctrl.
+fn press(key: i32, mods: u32, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(ui.engine.EV_KEY, mods, key, 0) }
+    spin(700, mut b, q, mut r)
+}
+
+// Click a file button of the toolbar. 0 is copy, 1 is move, 2 is delete.
+fn click(n: u64, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let dock = slides.controls.dock_box(b.s.stage)
+    let half = slides.controls.BUTTON / 2.0
+    let from_right = (2 - n).to_f32() * (slides.controls.BUTTON + slides.controls.BUTTON_GAP)
+    let apart = if n == 2 { 0.0 } else { slides.controls.APART + slides.controls.BUTTON_GAP }
+    let x = dock.x + dock.w - slides.controls.DOCK_PAD - half - from_right - apart
+    let y = dock.y + dock.h / 2.0
+    for (kind, left) in [(ui.engine.EV_MOVE, x - 1.0), (ui.engine.EV_MOVE, x), (ui.engine.EV_DOWN, x), (ui.engine.EV_UP, x)] {
+        let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(kind, 0, (left * 16.0).to_i32(), (y * 16.0).to_i32()) }
+        spin(60, mut b, q, mut r)
+    }
+    spin(700, mut b, q, mut r)
+}
+
+// ---------------------------------------------------------------- results
+
+fn say(text: str) needs { std.sys.Host } { std.sys.Stdio.eprintln(text) }
+
+fn judge(name: str, good: bool, mut b: Bench) needs { std.sys.Host } {
+    if !good { b.bad += 1 }
+    say("${if good { "ok  " } else { "BAD " }} $name: title '${b.s.title}', ${b.s.count} files, ${b.s.desk.strip.thumbs.len()} thumbnails")
+}
+
+fn has(folder: str, name: str) -> bool needs { std.sys.Host } {
+    let found = try std.sys.Fs.exists("$folder\\$name")
+    if found is .Ok(there) { there } else { false }
+}
+
+// The number of bytes of a file, or 0.
+fn size_of(folder: str, name: str) -> u64 needs { std.sys.Host } {
+    let found = try std.sys.Fs.stat("$folder\\$name")
+    if found is .Ok(about) { about.len } else { 0 }
+}
+
+// The name of the open file.
+fn open_name(b: Bench) -> str { if b.s.count == 0 { "" } else { b.shelf.folder.names[b.s.at].clone() } }
+
+// Report whether a photo of this file is still in memory.
+fn remembers(b: Bench, name: str) -> bool {
+    let path = std.path.join_in(.Windows, b.from, name)
+    b.media.path == path || b.shelf.near.held.any { photo => photo.path == path }
+}
+
+// ---------------------------------------------------------------- steps
+
+// Delete with the key, then with the button.
+fn deletes(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    press(ui.engine.HOST_KEY_DELETE, 0, mut b, q, mut r)
+    judge("Delete shows the next file", !has(b.from, "1.png") && open_name(b) == "2.png" && b.s.count == 6 && !remembers(b, "1.png"), mut b)
+    click(2, mut b, q, mut r)
+    judge("the delete button", !has(b.from, "2.png") && open_name(b) == "3.png" && b.s.count == 5, mut b)
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot("${b.to}-toolbar.png") }
+}
+
+// Copy and move, with a cancel and with a file that exists.
+fn sends(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    b.shelf.goal = b.to.clone()
+    sends_by_key(mut b, q, mut r)
+    sends_by_button(mut b, q, mut r)
+}
+
+fn sends_by_key(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let (f7, f8) = (ui.engine.HOST_KEY_F7, ui.engine.HOST_KEY_F8)
+    say("press Cancel")
+    press(f7, 0, mut b, q, mut r)
+    judge("F7 and Cancel", !has(b.to, "3.png") && open_name(b) == "3.png", mut b)
+    say("press Select Folder")
+    press(f7, 0, mut b, q, mut r)
+    judge("F7 copies", has(b.to, "3.png") && has(b.from, "3.png") && open_name(b) == "3.png" && b.shelf.goal == b.to, mut b)
+    moves_by_key(f8, mut b, q, mut r)
+}
+
+fn moves_by_key(f8: i32, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    say("press Select Folder, then close the question")
+    press(f8, 0, mut b, q, mut r)
+    judge("F8 on an existing file, then Cancel", has(b.from, "3.png") && open_name(b) == "3.png" && b.s.count == 5, mut b)
+    say("press Select Folder")
+    press(ui.engine.HOST_KEY_RIGHT, 0, mut b, q, mut r)
+    press(f8, 0, mut b, q, mut r)
+    judge("F8 moves", has(b.to, "4.png") && !has(b.from, "4.png") && open_name(b) == "5.png" && b.s.count == 4 && !remembers(b, "4.png"), mut b)
+}
+
+// 5.png exists in the goal with a different size.
+fn sends_by_button(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let old = size_of(b.to, "5.png")
+    say("press Select Folder, then close the question")
+    click(0, mut b, q, mut r)
+    judge("the copy button on an existing file, then Cancel", size_of(b.to, "5.png") == old && old == 3, mut b)
+    say("press Cancel")
+    click(1, mut b, q, mut r)
+    judge("the move button and Cancel", has(b.from, "5.png") && open_name(b) == "5.png", mut b)
+}
+
+// Another program removes the open file. Then a copy fails, and the program shows a message.
+fn missing(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let (own, away) = ("${b.from}\\${open_name(b)}", "${b.from}\\away.tmp")
+    let _ = try std.sys.Fs.rename(own, away)
+    say("press OK")
+    press(ui.engine.HOST_KEY_DELETE, 0, mut b, q, mut r)
+    let _ = try std.sys.Fs.rename(away, own)
+    judge("a failure changes nothing", open_name(b) == "5.png" && b.s.count == 4 && has(b.from, "5.png"), mut b)
+}
+
+// Delete all files. The last file of the list wraps to the first one. Then the window is empty.
+fn empties(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    press(ui.engine.HOST_KEY_END, 0, mut b, q, mut r)
+    press(ui.engine.HOST_KEY_DELETE, 0, mut b, q, mut r)
+    judge("after the last file comes the first file", open_name(b) == "3.png" && b.s.count == 3, mut b)
+    for _i in 0..3 { press(ui.engine.HOST_KEY_DELETE, 0, mut b, q, mut r) }
+    let empty = b.s.count == 0 && b.s.picture.is_none() && b.s.title == "Blood-slides" && b.s.desk.strip.thumbs.is_empty()
+    judge("the last delete gives an empty window", empty && b.shelf.near.held.is_empty(), mut b)
+    press(ui.engine.HOST_KEY_DELETE, 0, mut b, q, mut r)
+    press(ui.engine.HOST_KEY_RIGHT, 0, mut b, q, mut r)
+    judge("keys in an empty window do nothing", b.s.count == 0, mut b)
+}
+
+// ---------------------------------------------------------------- start
+
+// Make 7 pictures of different sizes, and one file in the goal that already exists.
+fn fill(from: str, to: str) needs { std.sys.Host } fails { std.sys.IoError, image.Error } {
+    std.sys.Fs.make_dir_all(from)?
+    std.sys.Fs.make_dir_all(to)?
+    for n in 1..=7u32 {
+        let pixels: Vec<u8> = Vec.filled((n * 80 * 200 * 4).to_u64(), (n * 30).to_u8())
+        std.sys.Fs.write("$from\\$n.png", image.png_encode(image.Image { w: n * 80, h: 200, pixels: move pixels })?)?
+    }
+    std.sys.Fs.write("$to\\5.png", [1, 2, 3])?
+}
+
+fn steps(clip: bool, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    b.s.desk.strip.pin = true
+    spin(900, mut b, q, mut r)
+    judge("open", open_name(b) == "1.png" && b.s.count == 7 && b.s.desk.strip.thumbs.len() == 7, mut b)
+    deletes(mut b, q, mut r)
+    if clip {
+        press(0x63, 1, mut b, q, mut r)
+        judge("Ctrl+C changes nothing in the window", open_name(b) == "3.png" && b.s.count == 5, mut b)
+        say("look at the clipboard")
+        spin(1500, mut b, q, mut r)
+    }
+    sends(mut b, q, mut r)
+    missing(mut b, q, mut r)
+    empties(mut b, q, mut r)
+}
+
+// Open the window, start the threads and run the steps.
+fn run(root: str, clip: bool) -> u64 needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    let b = Bench { from: "$root\\from", to: "$root\\to" }
+    let filled: Option<()> = try fill(b.from, b.to)
+    if filled.is_none() { return 1 }
+    let first = "${b.from}\\1.png"
+    b.media = slides.main.open_media(first, mut b.s)
+    b.shelf.folder = slides.folder.open_folder(first)
+    slides.main.place_in(b.shelf.folder, mut b.s)
+    let r = ui.app.Runner.open<ui.app.Main, slides.main.Msg>()
+    defer r.close()
+    r.wake_now()
+    let _ = slides.main.turn(mut r, mut b.s)
+    slides.main.sync_stage(r, mut b.s)
+    let _ = slides.native.Win.drop_accept()
+    let q = Lines { jobs: std.sync.Channel.unbounded(), done: std.sync.Channel.unbounded(), orders: std.sync.Channel.unbounded(), thumbs: std.sync.Channel.unbounded() }
+    scope {
+        let helper = fork { slides.neighbors.work(q.jobs, q.done) }
+        let artist = fork { slides.strip.work(q.orders, q.thumbs) }
+        steps(clip, mut b, q, mut r)
+        slides.neighbors.stop(q.jobs)
+        slides.strip.stop(q.orders)
+        helper.join_ok()
+        artist.join_ok()
+    }
+    q.jobs.release()
+    q.done.release()
+    q.orders.release()
+    q.thumbs.release()
+    b.bad
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, slides.native.Native } {
+        let args = std.os.args()
+        if args.is_empty() { return 2 }
+        let bad = run(args[0], args.contains("clip"))
+        say("wrong results: $bad")
+        if bad == 0 { 0 } else { 1 }
+    }
+}

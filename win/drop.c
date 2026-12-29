@@ -1,6 +1,7 @@
 // Drag and drop: the window accepts one dropped file.
 // `pkg/ui` has no drag and drop on Windows. This file puts its own message function in front of
-// the function of `pkg/ui`. It handles the drop message and passes on all other messages.
+// the function of `pkg/ui`. It handles the drop message, stops some keys and clicks
+// that could delete a wrong file, and passes on all other messages.
 // Related: win/native.h describes each function. src/main.blood asks for a dropped file after each turn.
 //
 // All functions run on the thread of the window, so the shared data needs no lock.
@@ -15,6 +16,8 @@
 // The message function of `pkg/ui`, and the path of the last dropped file (NULL = none).
 static WNDPROC next_proc;
 static wchar_t *dropped;
+// True while the Windows shell works on a file (win/files.c).
+static BOOL busy;
 
 // ---------------------------------------------------------------- receive a drop
 
@@ -30,6 +33,20 @@ static void keep_first(HDROP drop) {
     DragFinish(drop);
 }
 
+// ---------------------------------------------------------------- protect the files
+
+// Our window stays active while the Windows shell asks a question about a file. After the answer, the next
+// file can be on the screen. So a file action from that time must not count: the user did not see its file.
+// Bit 30 marks a repeat of a held key. A held Delete key must not delete one file after the other.
+static BOOL is_blocked(UINT message, WPARAM wp, LPARAM lp) {
+    if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) return busy;
+    if (message != WM_KEYDOWN) return FALSE;
+    if (wp == VK_DELETE) return busy || (lp & (1 << 30)) != 0;
+    return busy && (wp == VK_F7 || wp == VK_F8);
+}
+
+void slides_set_busy(int32_t on) { busy = on != 0; }
+
 // Windows calls this function for each message. A drop message also ends the wait for input,
 // so the main loop continues and finds the path.
 static LRESULT CALLBACK drop_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
@@ -37,6 +54,7 @@ static LRESULT CALLBACK drop_proc(HWND window, UINT message, WPARAM wp, LPARAM l
         keep_first((HDROP)wp);
         return 0;
     }
+    if (is_blocked(message, wp, lp)) return 0;
     return CallWindowProcW(next_proc, window, message, wp, lp);
 }
 
@@ -50,11 +68,17 @@ static BOOL CALLBACK find_window(HWND window, LPARAM result) {
     return FALSE;
 }
 
+// win/files.c also uses this function: its dialogs belong to the window.
+void *slides_window(void) {
+    HWND window = NULL;
+    EnumThreadWindows(GetCurrentThreadId(), find_window, (LPARAM)&window);
+    return window;
+}
+
 int32_t slides_drop_accept(void) {
     // A second call must not put `drop_proc` in front of itself.
     if (next_proc) return 1;
-    HWND window = NULL;
-    EnumThreadWindows(GetCurrentThreadId(), find_window, (LPARAM)&window);
+    HWND window = slides_window();
     if (!window) return 0;
     next_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
     if (!next_proc) return 0;

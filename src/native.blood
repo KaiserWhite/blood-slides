@@ -16,6 +16,11 @@ pub extern service Win {
     fn print(text: [u8]) = "slides_print";
     fn drop_accept() -> i32 = "slides_drop_accept";
     fn drop_take(mut out: [u8]) -> u64 = "slides_drop_take";
+    fn file_delete(path: [u8]) -> i32 = "slides_file_delete";
+    fn file_send(path: [u8], folder: [u8], take: u32) -> i32 = "slides_file_send";
+    fn file_clip(path: [u8]) -> i32 = "slides_file_clip";
+    fn pick_folder(title: [u8], start: [u8], mut out: [u8], mut used: [u32]) -> i32 = "slides_pick_folder";
+    fn tell(text: [u8]) = "slides_tell";
 }
 
 // Both groups together. `main` provides them.
@@ -92,3 +97,41 @@ pub fn take_drop() -> Option<str> needs { Win } {
     if count == 0 { return .None }
     (try std.text.from_utf8(bytes.slice(0, count))).ok()
 }
+
+// ---------------------------------------------------------------- file actions (win/files.c)
+
+// What a file action did. `Unchanged` means that the user stopped it. `code` is a Windows result code.
+@derive(Copy, Eq, Show)
+pub enum Outcome { Done, Unchanged, Failed { code: i32 } }
+
+// Change the result of a C function to an outcome.
+pub fn outcome_of(code: i32) -> Outcome {
+    if code < 0 { return .Failed { code } }
+    if code == 0 { .Unchanged } else { .Done }
+}
+
+// Move a file to the Recycle Bin.
+pub fn delete_file(path: str) -> Outcome needs { Win } { outcome_of(Win.file_delete(std.bytes.of_str(path))) }
+
+// Copy a file to a folder. With `take`, the file moves: it leaves its old folder.
+pub fn send_file(path: str, folder: str, take: bool) -> Outcome needs { Win } {
+    outcome_of(Win.file_send(std.bytes.of_str(path), std.bytes.of_str(folder), if take { 1 } else { 0 }))
+}
+
+// Put a file on the clipboard.
+pub fn clip_file(path: str) -> Outcome needs { Win } { outcome_of(Win.file_clip(std.bytes.of_str(path))) }
+
+// Let the user pick a folder. The dialog starts at `folder`, and the choice replaces it.
+pub fn pick_folder(title: str, mut folder: str) -> Outcome needs { Win } {
+    let bytes: Vec<u8> = Vec.filled(32768, 0u8)
+    let used: Vec<u32> = [0]
+    let result = outcome_of(Win.pick_folder(std.bytes.of_str(title), std.bytes.of_str(folder), mut bytes, mut used))
+    if result != .Done { return result }
+    let chosen = try std.text.from_utf8(bytes.slice(0, used[0].to_u64()))
+    let .Ok(path) = move chosen else { return .Failed { code: -1 } }
+    folder = move path
+    .Done
+}
+
+// Show a message with an OK button. Windows draws the text, so `pkg/ui` does not load its text memory.
+pub fn tell(text: str) needs { Win } { Win.tell(std.bytes.of_str(text)) }

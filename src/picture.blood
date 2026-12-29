@@ -55,6 +55,23 @@ pub fn with_frame(m: Movie, use_it: image.Image -> ()) {
     }
 }
 
+// Report whether the current frame has no transparent pixels.
+// The WebP reader knows it. For a GIF, a fast check looks at the pixels.
+pub fn is_opaque(m: Movie) -> bool {
+    match m.frames {
+        .Gif { reader } => image.opaque_fast(reader.frame().pixels)
+        .Webp { reader } => reader.opaque || image.opaque_fast(reader.canvas.pixels)
+    }
+}
+
+// Give a copy of the current frame, mixed with the stage color (see src/mix.blood).
+pub fn mixed_frame(m: Movie) -> image.Image fails { image.Error } {
+    match m.frames {
+        .Gif { reader } => image.flatten_rgba(reader.frame(), slides.mix.STAGE)?
+        .Webp { reader } => image.flatten_rgba(reader.canvas, slides.mix.STAGE)?
+    }
+}
+
 // Draw the next frame into the canvas and return its display time in milliseconds.
 // Return nothing when the file asks for no more plays. The last frame then stays.
 // Blood cannot change a value inside an enum in place. So the reader moves out, and then it moves back.

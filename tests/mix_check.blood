@@ -1,0 +1,125 @@
+// A check program for transparent pictures. It opens the real window and compares the pixels on the screen
+// with the result that a web browser calculates.
+// `npm test` does not run it, because it needs a screen. Run it by hand:
+//   node tools/blood.mjs run --release slides.mix_check.main -- <empty folder>
+// The program writes its test files and its screenshots to that folder.
+namespace slides.mix_check
+
+// ---------------------------------------------------------------- the test picture
+
+// The test picture has 512 x 256 pixels. Each column has a different alpha value, from 0 to 255 and back to 0.
+// Each row of 32 pixels has one color.
+const W: u64 = 512
+const H: u64 = 256
+const COLORS: [(u8, u8, u8); 8] = [(255, 255, 255), (0, 0, 0), (255, 0, 0), (0, 255, 0), (0, 0, 255), (128, 128, 128), (250, 180, 40), (20, 90, 200)]
+
+fn alpha_at(x: u64) -> u8 { (if x < 256 { x } else { 511 - x }).to_u8() }
+
+fn test_picture() -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..H {
+        let (r, g, b) = COLORS[y / 32]
+        for x in 0..W { for part in [r, g, b, alpha_at(x)] { pixels.push(part) } }
+    }
+    image.Image { w: W.to_u32(), h: H.to_u32(), pixels: move pixels }
+}
+
+// Mix one color as a browser does: the stored values, without a change to linear light.
+fn browser_mix(top: u8, alpha: u8, under: u8) -> u8 {
+    let a = alpha.to_u32()
+    ((top.to_u32() * a + under.to_u32() * (255 - a) + 127) / 255).to_u8()
+}
+
+// ---------------------------------------------------------------- compare
+
+fn distance(a: u8, b: u8) -> u32 { std.num.max(a, b).to_u32() - std.num.min(a, b).to_u32() }
+
+// Compare the picture in the middle of the screenshot with the browser mix. Give the largest difference.
+fn largest(shot: image.Image, source: image.Image) -> u32 {
+    let left = (shot.w.to_u64() - W) / 2
+    let top = (shot.h.to_u64() - H) / 2
+    let worst: u32 = 0
+    for y in 0..H {
+        for x in 0..W {
+            let a = (y * W + x) * 4
+            let b = ((top + y) * shot.w.to_u64() + left + x) * 4
+            for c in 0..3u64 {
+                let under = slides.mix.stage_part((16 - 8 * c).to_u32())
+                let want = browser_mix(source.pixels[a + c], source.pixels[a + 3], under)
+                worst = std.num.max(worst, distance(want, shot.pixels[b + c]))
+            }
+        }
+    }
+    worst
+}
+
+// ---------------------------------------------------------------- run
+
+// Show one file and compare it. Print the largest difference, from 0 to 255.
+fn check(name: str, folder: str, source: image.Image, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) -> bool needs { std.sys.Host, ui.WindowHost, slides.native.Native } fails { std.sys.IoError, image.Error } {
+    let s = slides.main.State {}
+    let media = slides.main.open_media("$folder/$name", mut s)
+    for _i in 0..12 {
+        r.invalidate(ui.app.MAIN)
+        r.wake_now()
+        let _ = slides.main.turn(mut r, mut s)
+        slides.main.sync_stage(r, mut s)
+        slides.main.refresh_or_explain(mut media, mut r, mut s)
+        std.sys.Clock.sleep(std.time.Duration { ns: 15_000_000 })
+    }
+    let file = "$folder/$name-shot.png"
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(file) }
+    let shot = image.decode(std.sys.Fs.read(file)?, slides.picture.limits())?
+    let worst = largest(shot, source)
+    std.sys.Stdio.eprintln("$name: largest difference $worst")
+    worst <= 1
+}
+
+// Check a PNG, a still WebP and an animated WebP with the same pixels.
+fn run(folder: str) -> bool needs { std.sys.Host, ui.WindowHost, slides.native.Native } fails { std.sys.IoError, image.Error } {
+    let source = test_picture()
+    let webp = image.webp_encode(source)?
+    std.sys.Fs.write("$folder/still.png", image.png_encode(source)?)?
+    std.sys.Fs.write("$folder/moving.webp", animated(webp))?
+    std.sys.Fs.write("$folder/still.webp", webp)?
+    let r = ui.app.Runner.open<ui.app.Main, slides.main.Msg>()
+    defer r.close()
+    let good = true
+    for name in ["still.png", "still.webp", "moving.webp"] { good = check(name, folder, source, mut r)? && good }
+    good
+}
+
+// Make an animated WebP with one frame from a still WebP. src/webp.blood explains the layout.
+fn animated(still: [u8]) -> Vec<u8> {
+    let data = still[12..still.len()]
+    let out: Vec<u8> = []
+    out.push_bytes(b"RIFF")
+    out.push_u32_le((4 + 18 + 14 + 24 + data.len()).to_u32())
+    out.push_bytes(b"WEBPVP8X")
+    out.push_u32_le(10)
+    out.push_u32_le(0x12)
+    out.push_u24_le((W - 1).to_u32())
+    out.push_u24_le((H - 1).to_u32())
+    out.push_bytes(b"ANIM")
+    out.push_u32_le(6)
+    out.push_u32_le(0)
+    out.push_u16_le(0)
+    out.push_bytes(b"ANMF")
+    out.push_u32_le((16 + data.len()).to_u32())
+    for part in [0u32, 0, (W - 1).to_u32(), (H - 1).to_u32(), 100] { out.push_u24_le(part) }
+    out.push(2)
+    out.push_bytes(data)
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, slides.native.Native } {
+        let args = std.os.args()
+        if args.is_empty() { return 2 }
+        let good = try { run(args[0])? } catch {
+            std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => false
+        }
+        std.sys.Stdio.eprintln(if good { "ok" } else { "BAD" })
+        if good { 0 } else { 1 }
+    }
+}

@@ -24,10 +24,15 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 - `src/controls.blood`: when the controls show, and where they are. `src/icons.blood`: the drawn icons.
 - `src/strip.blood`: the film strip, its thumbnails and its thread.
 - `src/neighbors.blood`: picture headers, decoding, and the second thread that decodes the two neighbors.
+- `src/actions.blood`: delete, copy, move and clipboard. It has the same namespace as `src/main.blood`. `win/files.c` calls the Windows shell.
+- `src/mix.blood`: mixes transparent pixels with the stage color. It also has the stage color.
+- `tests/files_check.blood`: checks the file actions in the real window. It puts its own small files in the Recycle Bin. Its first lines show the command.
+- `tests/mix_check.blood`: compares transparent pictures in the real window with the mix of a web browser.
+- `install.ps1`, `uninstall.ps1`: install and remove the program for the current user. Both have the same list of file types. For a test, give all three parameters.
 - `tools/browse.mjs`: builds and runs `tests/browse_check.blood`. It checks keys, orientation, step time and memory in the real window.
 - `tools/controls.mjs`: builds and runs `tests/controls_check.blood`. It checks the buttons, the film strip, memory and processor time in the real window.
 - `src/native.blood`: the bridge to the C code in `win/`. `win/native.h` describes each C function.
-- `win/wic.c`: Windows picture codecs. `win/thumb.c`: Windows thumbnails. `win/drop.c`: drag and drop.
+- `win/wic.c`: Windows picture codecs. `win/thumb.c`: Windows thumbnails. `win/drop.c`: drag and drop, and the block on keys during a file action. `win/files.c`: file actions.
 - The second thread and the thread of the film strip can call only the functions in the `Codec` group of `src/native.blood`. These C functions must not use shared data.
 - A new C function needs a line in `win/native.h` and in `src/native.blood`. A new C file needs a line in `package.blood`.
 

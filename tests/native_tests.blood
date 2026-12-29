@@ -80,6 +80,11 @@ test "a Windows result code becomes an error and a text" {
     assert error_of(-1) == .Malformed
 }
 
+test "a result code of a file action becomes an outcome" {
+    assert outcome_of(1) == .Done && outcome_of(0) == .Unchanged
+    assert outcome_of(-5) == .Failed { code: -5 }
+}
+
 test "a drop gives nothing when no file was dropped" {
     provide { Win } { assert take_drop().is_none() }
 }

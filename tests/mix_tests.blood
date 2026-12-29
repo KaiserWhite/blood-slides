@@ -1,0 +1,33 @@
+// Tests for src/mix.blood: transparent pixels on the stage color.
+// tests/mix_check.blood compares the real window with the same rule.
+namespace slides.mix
+
+// Mix one color part as a web browser does: with the stored values, not in linear light.
+fn browser_mix(color: u32, alpha: u32, stage: u32) -> i64 {
+    ((color * alpha + stage * (255 - alpha) + 127) / 255).to_i64()
+}
+
+test "the stage color has three parts" {
+    assert stage_part(16) == 0x0A && stage_part(8) == 0x0A && stage_part(0) == 0x0C
+}
+
+test "each amount of transparency gives the color of a web browser" {
+    let pixels: Vec<u8> = []
+    for a in 0u32..256 { for b in [200u8, 90, 255, a.to_u8()] { pixels.push(b) } }
+    let got = on_stage(image.Image { w: 256, h: 1, pixels: move pixels })?
+    for a in 0u32..256 {
+        let at = a.to_u64() * 4
+        let want = [browser_mix(200, a, 0x0A), browser_mix(90, a, 0x0A), browser_mix(255, a, 0x0C)]
+        for i in 0..3 {
+            let apart = got.pixels[at + i].to_i64() - want[i]
+            assert apart >= -1 && apart <= 1
+        }
+        assert got.pixels[at + 3] == 255
+    }
+}
+
+test "an opaque picture does not change" {
+    let pixels: Vec<u8> = [1, 2, 3, 255, 4, 5, 6, 255]
+    let got = on_stage(image.Image { w: 2, h: 1, pixels: move pixels })?
+    assert got.pixels == [1, 2, 3, 255, 4, 5, 6, 255] && got.w == 2
+}

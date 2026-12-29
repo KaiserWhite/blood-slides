@@ -17,6 +17,10 @@
 // The result is NULL when the text is not legal or the memory is full.
 wchar_t *slides_wide(const uint8_t *text, size_t len);
 
+// Make a full path. The Windows shell accepts neither a short path nor the `/` sign.
+// The caller must `free` the result. It is NULL after a failure.
+wchar_t *slides_full_path(const uint8_t *path, size_t len);
+
 // Print text to the console, a pipe or a file. A window program has no console of its own,
 // so this function uses the console of the program that started it.
 void slides_print(const uint8_t *text, size_t len);
@@ -40,11 +44,38 @@ int32_t slides_thumb(const uint8_t *path, size_t len, uint32_t w, uint32_t h, ui
 
 // ---------------------------------------------------------------- drop.c (drag and drop)
 
+// Give the window of this thread (an HWND), or NULL. Only C code calls this function.
+void *slides_window(void);
+
+// Tell the window that the Windows shell works on a file. The window then ignores new file actions.
+// Only C code calls this function.
+void slides_set_busy(int32_t on);
+
 // Make the window of this thread accept dropped files. Return 1 after a success.
 int32_t slides_drop_accept(void);
 
 // Copy the path of the last dropped file to `out` as UTF-8, and forget it.
 // Return the length in bytes. 0 means that no file was dropped.
 uint64_t slides_drop_take(uint8_t *out, size_t out_len);
+
+// ---------------------------------------------------------------- files.c (file actions)
+// Only the thread of the window calls these functions. They wait until the user closes all dialogs.
+// Result: 1 = done, 0 = nothing changed (the user stopped the action), negative = HRESULT of a failure.
+
+// Move a file to the Recycle Bin. Windows warns when the drive has no Recycle Bin.
+int32_t slides_file_delete(const uint8_t *path, size_t len);
+
+// Copy a file to a folder, or move it when `move` is not 0. Windows asks before it replaces a file.
+int32_t slides_file_send(const uint8_t *path, size_t len, const uint8_t *folder, size_t folder_len, uint32_t move);
+
+// Let the user pick a folder. The dialog opens at `start`, which can be empty.
+// Write the path to `out` as UTF-8, and its length to `used`.
+int32_t slides_pick_folder(const uint8_t *title, size_t title_len, const uint8_t *start, size_t start_len, uint8_t *out, size_t out_len, uint32_t *used, size_t used_len);
+
+// Put a file on the clipboard, so File Explorer can paste it.
+int32_t slides_file_clip(const uint8_t *path, size_t len);
+
+// Show a message with an OK button.
+void slides_tell(const uint8_t *text, size_t len);
 
 #endif

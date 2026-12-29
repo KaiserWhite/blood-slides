@@ -50,6 +50,17 @@ test "the strip releases the thumbnail that is the farthest away" {
     assert farthest(all, 10) == 3
 }
 
+test "after a delete, the later thumbnails move one place forward" {
+    let none = ui.ImageId.none()
+    let s = Strip {}
+    for at in [5u64, 2, 9] { s.thumbs.push(Thumb { at, image: none, w: at.to_f32(), h: 0.0 }) }
+    assert take_out(mut s, 5).is_some()
+    assert s.thumbs.len() == 2
+    // The width tells which file a thumbnail belongs to.
+    for t in s.thumbs { assert t.at == if t.w == 9.0 { 8 } else { 2 } }
+    assert take_out(mut s, 5).is_none() && s.thumbs.len() == 2
+}
+
 test "a thumbnail fits on its slide and does not grow" {
     let t = Thumb { at: 0, image: ui.ImageId.none(), w: 164.0, h: 112.0 }
     assert size_on_slide(t, 2.0) == ui.Size { w: 82.0, h: 56.0 }
