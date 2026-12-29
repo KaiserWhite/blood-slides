@@ -1,0 +1,107 @@
+// View math: where the picture sits in the window, and how zoom moves it.
+// Every function here is pure. A pure function uses only its inputs, so a test can check it.
+// Related: src/main.blood draws the result. tests/view_tests.blood tests it.
+//
+// Units:
+// - A "point" is a window unit. A "device pixel" is a screen dot.
+// - `Stage.scale` is the number of device pixels in one point (1.5 on a 150% display).
+// - `Camera.zoom` is the number of points that one picture pixel covers.
+namespace slides.view
+
+// The width and height of the original picture, in picture pixels.
+@derive(Copy, Eq, Show)
+pub struct Extent { pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+// The drawing area of the window, in points.
+@derive(Copy, Eq, Show)
+pub struct Stage { pub w: f32 = 0.0, pub h: f32 = 0.0, pub scale: f32 = 1.0 }
+
+// How the user looks at the picture. `x` and `y` are the picture's top left corner in points.
+// `fit` is true until the user zooms in. A picture in fit mode follows the window size.
+@derive(Copy, Eq, Show)
+pub struct Camera { pub fit: bool = true, pub zoom: f32 = 1.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+// The rectangle that the picture covers in the window, in points.
+@derive(Copy, Eq, Show)
+pub struct Frame { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+// One picture pixel can cover at most this many device pixels.
+pub const MAX_MAGNIFY: f32 = 16.0
+// This many points of wheel travel double the zoom. One wheel notch is 24 points.
+pub const WHEEL_DOUBLE: f32 = 72.0
+
+// ---------------------------------------------------------------- fit
+
+// Report whether both sizes are usable. A minimized window can have size zero.
+pub fn is_ready(src: Extent, stage: Stage) -> bool {
+    let has_picture = src.w > 0.0 && src.h > 0.0
+    has_picture && stage.w > 0.0 && stage.h > 0.0 && stage.scale > 0.0
+}
+
+// Find the zoom that shows the whole picture. A small picture stays at 100% and does not grow.
+pub fn fit_zoom(src: Extent, stage: Stage) -> f32 {
+    if !is_ready(src, stage) { return 1.0 }
+    let across = std.f32.min(stage.w / src.w, stage.h / src.h)
+    std.f32.min(across, 1.0 / stage.scale)
+}
+
+// Place one axis. Center a picture that is smaller than the window.
+// Stop a larger picture at its edges, so no empty band appears.
+pub fn settle_axis(at: f32, size: f32, room: f32) -> f32 {
+    if size <= room { return (room - size) / 2.0 }
+    std.f32.min(std.f32.max(at, room - size), 0.0)
+}
+
+// Return a legal camera. Call this after the window size or the zoom changes.
+pub fn settle(cam: Camera, src: Extent, stage: Stage) -> Camera {
+    let zoom = if cam.fit { fit_zoom(src, stage) } else { cam.zoom }
+    Camera {
+        fit: cam.fit
+        zoom
+        x: settle_axis(cam.x, src.w * zoom, stage.w)
+        y: settle_axis(cam.y, src.h * zoom, stage.h)
+    }
+}
+
+// Give the rectangle that the picture covers.
+pub fn frame_of(cam: Camera, src: Extent) -> Frame {
+    Frame { x: cam.x, y: cam.y, w: src.w * cam.zoom, h: src.h * cam.zoom }
+}
+
+// ---------------------------------------------------------------- zoom
+
+// Change wheel travel into a zoom factor. A turn away from the user has a negative `dy` and zooms in.
+pub fn wheel_factor(dy: f32) -> f32 {
+    std.f32.exp2(std.f32.min(std.f32.max(0.0 - dy / WHEEL_DOUBLE, -4.0), 4.0))
+}
+
+// Zoom by `factor`. The picture point below the pointer (`px`, `py`) stays below the pointer.
+// The smallest zoom is the fit zoom. The camera returns to fit mode there.
+pub fn zoom_at(cam: Camera, src: Extent, stage: Stage, factor: f32, px: f32, py: f32) -> Camera {
+    if !is_ready(src, stage) { return cam }
+    let least = fit_zoom(src, stage)
+    let most = std.f32.max(least, MAX_MAGNIFY / stage.scale)
+    let zoom = std.f32.min(cam.zoom * factor, most)
+    if zoom <= least * 1.001 { return settle(Camera {}, src, stage) }
+    let grow = zoom / cam.zoom
+    let next = Camera { fit: false, zoom, x: px - (px - cam.x) * grow, y: py - (py - cam.y) * grow }
+    settle(next, src, stage)
+}
+
+// ---------------------------------------------------------------- decode size
+
+// Choose the decode size in eighths: 1, 2, 4 or 8. The JPEG decoder supports these sizes.
+// The result has at least one decoded pixel for each device pixel, up to the full size.
+pub fn eighths_for(zoom: f32, scale: f32) -> u32 {
+    let need = zoom * scale * 8.0 - 0.01
+    if need <= 1.0 { return 1 }
+    if need <= 2.0 { return 2 }
+    if need <= 4.0 { return 4 }
+    8
+}
+
+// Decide whether to decode again. More detail is always needed at once.
+// Less detail is used only in fit mode, so a zoom out does not decode at each step.
+pub fn must_reload(loaded: u32, wanted: u32, fit: bool) -> bool {
+    wanted > loaded || (fit && wanted < loaded)
+}

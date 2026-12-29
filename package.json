@@ -1,0 +1,14 @@
+{
+  "name": "blood-slides",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node tools/blood.mjs build slides.main.main --release -o blood-slides.exe",
+    "check": "node tools/blood.mjs check",
+    "lint": "node tools/blood.mjs lint",
+    "complexity": "node tools/complexity.mjs",
+    "measure": "node tools/measure.mjs",
+    "test": "npm run check && npm run lint && node tools/blood.mjs test && npm run complexity"
+  }
+}

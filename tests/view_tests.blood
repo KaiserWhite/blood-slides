@@ -1,0 +1,80 @@
+// Tests for src/view.blood: fit, zoom and decode size.
+namespace slides.view
+
+// A 24 megapixel photo in a 1280 x 800 window at 100% display scale.
+fn photo() -> Extent { Extent { w: 6000.0, h: 4000.0 } }
+fn desk() -> Stage { Stage { w: 1280.0, h: 800.0, scale: 1.0 } }
+
+// Compare two numbers with a small tolerance, because f32 math rounds.
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.05 }
+
+test "fit shows the whole photo in the center" {
+    let f = frame_of(settle(Camera {}, photo(), desk()), photo())
+    assert near(f.w, 1200.0) && near(f.h, 800.0)
+    assert near(f.x, 40.0) && near(f.y, 0.0)
+}
+
+test "a small picture stays at one device pixel per picture pixel" {
+    let icon = Extent { w: 100.0, h: 50.0 }
+    assert near(fit_zoom(icon, desk()), 1.0)
+    assert near(fit_zoom(icon, Stage { scale: 2.0, ..desk() }), 0.5)
+}
+
+test "an empty window does not divide by zero" {
+    assert !is_ready(photo(), Stage {})
+    assert near(fit_zoom(photo(), Stage {}), 1.0)
+    assert zoom_at(Camera {}, photo(), Stage {}, 2.0, 0.0, 0.0) == Camera {}
+}
+
+test "zoom keeps the point below the pointer" {
+    let start = settle(Camera {}, photo(), desk())
+    let next = zoom_at(start, photo(), desk(), 4.0, 700.0, 300.0)
+    assert !next.fit
+    assert near((700.0 - start.x) / start.zoom / 100.0, (700.0 - next.x) / next.zoom / 100.0)
+    assert near((300.0 - start.y) / start.zoom / 100.0, (300.0 - next.y) / next.zoom / 100.0)
+}
+
+test "zoom at a corner shows no empty band" {
+    let start = settle(Camera {}, photo(), desk())
+    let f = frame_of(zoom_at(start, photo(), desk(), 4.0, 0.0, 0.0), photo())
+    assert f.x <= 0.0 && f.y <= 0.0
+    assert f.x + f.w >= 1280.0 && f.y + f.h >= 800.0
+}
+
+test "zoom stops at the largest size and returns to fit" {
+    let start = settle(Camera {}, photo(), desk())
+    let big = zoom_at(start, photo(), desk(), 100000.0, 640.0, 400.0)
+    assert near(big.zoom, MAX_MAGNIFY)
+    let back = zoom_at(big, photo(), desk(), 0.00001, 10.0, 10.0)
+    assert back == start
+}
+
+test "a fit picture follows the window size" {
+    let wide = Stage { w: 2560.0, h: 1600.0, scale: 1.0 }
+    let cam = settle(settle(Camera {}, photo(), desk()), photo(), wide)
+    assert near(cam.zoom, 0.4)
+    let held = settle(Camera { fit: false, zoom: 1.0, x: -9000.0, y: 50.0 }, photo(), desk())
+    assert near(held.zoom, 1.0) && near(held.x, -4720.0) && near(held.y, 0.0)
+}
+
+test "the wheel zooms in when it turns away from the user" {
+    assert near(wheel_factor(0.0 - WHEEL_DOUBLE), 2.0)
+    assert near(wheel_factor(WHEEL_DOUBLE), 0.5)
+    assert near(wheel_factor(-100000.0), 16.0)
+}
+
+test "decode size gives enough pixels and no more" {
+    assert eighths_for(0.125, 1.0) == 1
+    assert eighths_for(0.2, 1.0) == 2
+    assert eighths_for(0.2, 1.5) == 4
+    assert eighths_for(0.51, 1.0) == 8
+    assert eighths_for(16.0, 1.0) == 8
+}
+
+test "reload for more detail, or for less detail in fit mode" {
+    assert must_reload(0, 2, true)
+    assert must_reload(2, 8, false)
+    assert must_reload(8, 2, true)
+    assert !must_reload(8, 2, false)
+    assert !must_reload(2, 2, true)
+}

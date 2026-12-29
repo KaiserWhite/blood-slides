@@ -1,0 +1,66 @@
+// Picture decoding: file bytes go in, RGBA pixels come out.
+// These functions do not read files and do not touch the window.
+// Related: src/main.blood reads the file and uploads the pixels. tests/picture_tests.blood tests this.
+namespace slides.picture
+
+// The largest picture we accept: 67 million pixels. This is the hard limit of the `image` package.
+pub fn limits() -> image.Caps {
+    image.Caps { max_pixels: image.MAX_RASTER_PIXELS, max_chunks: 1_000_000 }
+}
+
+// Give the size of the picture after a decode at `eighths`/8. The result rounds up.
+pub fn reduced(value: u32, eighths: u32) -> u32 {
+    ((value.to_u64() * eighths.to_u64() + 7) / 8).to_u32()
+}
+
+// Decode a still picture at `eighths`/8 of its size. `eighths` is 1, 2, 4 or 8 (see view.eighths_for).
+// A JPEG decodes directly at the small size, so the full picture never enters memory.
+// Other formats decode at full size first. Then this function makes them smaller.
+pub fn decode_still(bytes: [u8], eighths: u32) -> image.Image fails { image.Error } {
+    let head = image.inspect(bytes, limits())?
+    if head.format == .Jpeg {
+        return image.jpeg_decode_with(bytes, limits(), image.JpegOptions { scale: eighths })?
+    }
+    let full = image.decode(bytes, limits())?
+    if eighths >= 8 { return full }
+    image.resize_with_cap(full, reduced(head.w, eighths), reduced(head.h, eighths), image.MAX_RASTER_PIXELS)?
+}
+
+// ---------------------------------------------------------------- animated GIF
+
+// A GIF that plays. `reader` holds one canvas, so memory does not grow with the frame count.
+// `bytes` is the file. The reader needs it for each frame.
+pub struct Movie {
+    pub bytes: Vec<u8>
+    pub reader: image.GifReader
+}
+
+// Open a GIF. Call `next_frame` to get the first picture.
+pub fn open_movie(move bytes: Vec<u8>) -> Movie fails { image.Error } {
+    let reader = image.gif_open(bytes, limits())?
+    Movie { bytes: move bytes, reader: move reader }
+}
+
+// Draw the next frame into the canvas and return its display time in milliseconds.
+// The movie starts again after the last frame.
+pub fn next_frame(mut m: Movie) -> u32 fails { image.Error } {
+    if image.gif_next(m.bytes, mut m.reader)? is .Some(shown) { return frame_ms(shown.delay_ms) }
+    m.reader = image.gif_open(m.bytes, limits())?
+    let first = image.gif_next(m.bytes, mut m.reader)?
+    match first {
+        .Some(shown) => frame_ms(shown.delay_ms)
+        .None => fail image.Error.Malformed
+    }
+}
+
+// Correct a very short frame time. Web browsers also show frames of 10 ms or less for 100 ms.
+pub fn frame_ms(delay_ms: u32) -> u32 {
+    if delay_ms <= 10 { 100 } else { delay_ms }
+}
+
+// Find the time for the next frame. `due` is the time at which this frame was due.
+// Counting from `due` keeps the speed correct. A late program skips the lost time.
+pub fn next_due(due: u64, now: u64, show_ms: u32) -> u64 {
+    let step = show_ms.to_u64() * 1_000_000
+    std.num.max(due + step, now)
+}

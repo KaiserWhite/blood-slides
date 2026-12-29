@@ -1,0 +1,46 @@
+// Tests for `draw` in src/main.blood. They run the real layout without a window.
+// The camera gives a frame. The layout must put the picture exactly on that frame.
+namespace slides.main
+
+// Draw the state once and return the rectangle of the picture.
+fn placed(s: State) -> ui.Rect {
+    let scene = ui.Scene.new<Msg>(s.stage.w, s.stage.h)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => draw(s, mut v) }
+    let id = ui.key("stage").child("across").child("slide").child("picture")
+    scene.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
+}
+
+// Make a state that shows a 6000 x 4000 picture. The image number does not matter here.
+fn state_with(cam: slides.view.Camera) -> State {
+    let src = slides.view.Extent { w: 6000.0, h: 4000.0 }
+    let stage = slides.view.Stage { w: 1280.0, h: 800.0, scale: 1.0 }
+    let slot = ui.ExternalSlot.new(1)
+    let picture = if slot is .Some(n) { ui.ImageId.external(n) } else { ui.ImageId.none() }
+    State { src, stage, cam: slides.view.settle(cam, src, stage), picture }
+}
+
+// Compare the layout with the frame from the view math.
+fn matches(s: State) -> bool {
+    let want = slides.view.frame_of(s.cam, s.src)
+    let got = placed(s)
+    let place = std.f32.abs(got.x - want.x) < 0.1 && std.f32.abs(got.y - want.y) < 0.1
+    place && std.f32.abs(got.w - want.w) < 0.1 && std.f32.abs(got.h - want.h) < 0.1
+}
+
+test "the layout puts a fitted picture on its frame" {
+    assert matches(state_with(slides.view.Camera {}))
+}
+
+test "the layout puts a zoomed picture on its frame at each edge" {
+    assert matches(state_with(slides.view.Camera { fit: false, zoom: 0.8, x: 0.0, y: 0.0 }))
+    assert matches(state_with(slides.view.Camera { fit: false, zoom: 0.8, x: -740.0, y: -900.0 }))
+    assert matches(state_with(slides.view.Camera { fit: false, zoom: 0.8, x: -9000.0, y: -9000.0 }))
+}
+
+test "the layout centers a picture that is wide but not tall" {
+    let s = state_with(slides.view.Camera { fit: false, zoom: 0.8, x: -100.0, y: 0.0 })
+    s.src.h = 500.0
+    s.cam = slides.view.settle(s.cam, s.src, s.stage)
+    assert matches(s)
+}

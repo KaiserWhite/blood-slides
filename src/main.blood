@@ -1,0 +1,271 @@
+// The program: it opens one window, shows one picture and handles the keys and the wheel.
+// Related: src/view.blood has the fit and zoom math. src/picture.blood decodes the file.
+//
+// Use: blood-slides.exe <file> [--report]
+// `--report` prints one line for each start-up step. tools/measure.mjs reads these lines.
+namespace slides.main
+
+// ---------------------------------------------------------------- types
+
+// Everything the user can do, and the GIF timer.
+@derive(Copy)
+pub enum Msg {
+    Resized { info: ui.WindowInfo }
+    Wheel { dy: f32, x: f32, y: f32 }
+    Tick
+    Close
+}
+
+// The state that the draw function reads. `due_ns` is the time of the next GIF frame, or 0.
+pub struct State {
+    src: slides.view.Extent = slides.view.Extent {}
+    stage: slides.view.Stage = slides.view.Stage {}
+    cam: slides.view.Camera = slides.view.Camera {}
+    picture: ui.ImageId = ui.ImageId.none()
+    title: str = "Blood-slides"
+    problem: str = ""
+    due_ns: u64 = 0
+    tick: bool = false
+}
+
+// The open file. A still picture has a `path` and its decoded size in eighths (0 = not decoded).
+// The program reads a still picture again when it needs more detail.
+// A GIF has a `movie`. An empty window has neither.
+pub struct Media {
+    path: str = ""
+    loaded: u32 = 0
+    movie: Option<slides.picture.Movie> = .None
+}
+
+// ---------------------------------------------------------------- draw
+
+// Near-black from DESIGN.md, and a quiet gray for messages.
+fn stage_color() -> ui.Color { ui.Color.srgb(10, 10, 12, 1.0) }
+fn message_color() -> ui.Color { ui.Color.srgb(170, 170, 176, 1.0) }
+
+// Draw the picture at its frame. The layout has no "x, y" setting, so three boxes do the work:
+// the row centers down, the column centers across, and the slide box adds padding on one side.
+// The slide box is wider than the picture by twice the shift, so centering gives the exact place.
+fn draw_picture(s: State, mut v: ui.View<Msg>) {
+    let f = slides.view.frame_of(s.cam, s.src)
+    let dx = f.x - (s.stage.w - f.w) / 2.0
+    let dy = f.y - (s.stage.h - f.h) / 2.0
+    let w = f.w + 2.0 * std.f32.abs(dx)
+    let h = f.h + 2.0 * std.f32.abs(dy)
+    let pad = ui.Insets { left: std.f32.max(2.0 * dx, 0.0), top: std.f32.max(2.0 * dy, 0.0) }
+    // The column has a fixed height. Without it, the row makes the column as short as the window.
+    v.col("across", ui.Box { h: .Fixed { pt: h }, align: .Center }) { mut v =>
+        v.stack("slide", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, pad }) { mut v =>
+            v.image("picture", ui.Size { w: f.w, h: f.h }, s.picture)
+        }
+    }
+}
+
+// Draw a short message in the middle of the window, for example when the file is damaged.
+fn draw_message(s: State, mut v: ui.View<Msg>) {
+    let look = v.style(ui.Style { color: .Some(message_color()) })
+    v.col("across", ui.Box { align: .Center }) { mut v => v.text("problem", s.problem, look) }
+}
+
+// Draw the window. The stage box covers the window and receives the wheel.
+// `pkg/ui` handles F11 itself: it switches full screen and sends a new window size.
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let look = v.style(ui.Style { bg: .Some(stage_color()), clip_children: true })
+    v.row("stage", ui.Box { h: .Fill, align: .Center, style: look }) { mut v =>
+        if !s.picture.is_none() { draw_picture(s, mut v) } else { draw_message(s, mut v) }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(Msg.Wheel { dy, x: e.x, y: e.y })
+            _ => .Pass
+        }
+    }
+    v.key(.Escape, ui.Mods {}, Msg.Close)
+}
+
+// ---------------------------------------------------------------- update
+
+// Change the state for one message. The main loop does the slow work (decode, upload) later.
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Resized { info } => {
+            s.stage = slides.view.Stage { w: info.w, h: info.h, scale: info.scale }
+            s.cam = slides.view.settle(s.cam, s.src, s.stage)
+        }
+        .Wheel { dy, x, y } => {
+            s.cam = slides.view.zoom_at(s.cam, s.src, s.stage, slides.view.wheel_factor(dy), x, y)
+        }
+        .Tick => {
+            s.tick = true
+        }
+        .Close => cmds.quit()
+    }
+}
+
+// ---------------------------------------------------------------- open the file
+
+// Explain a decode error in plain words.
+fn explain(e: image.Error) -> str {
+    match e {
+        .Malformed => "This file is damaged."
+        .Unsupported => "Blood-slides cannot read this kind of file."
+        .PixelLimit { w, h } => "This picture is too large: $w x $h."
+    }
+}
+
+// Read the file header, store the picture size and choose still or moving.
+fn open_bytes(path: str, move bytes: Vec<u8>, mut s: State) -> Media fails { image.Error } {
+    let head = image.inspect(bytes, slides.picture.limits())?
+    s.src = slides.view.Extent { w: head.w.to_f32(), h: head.h.to_f32() }
+    if head.format == .Gif {
+        s.tick = true
+        return Media { movie: .Some(slides.picture.open_movie(move bytes)?) }
+    }
+    Media { path: path.clone() }
+}
+
+// Open the file at `path`. A problem becomes a message in the window.
+fn open_media(path: str, mut s: State) -> Media needs { std.sys.Fs } {
+    if path.is_empty() { return Media {} }
+    s.title = std.path.file_name_in(.Windows, path) ?? path.clone()
+    try {
+        let bytes = std.sys.Fs.read(path)?
+        open_bytes(path, move bytes, mut s)?
+    } catch {
+        std.sys.IoError { .. } => {
+            s.problem = "Blood-slides cannot open this file."
+            Media {}
+        }
+        e => {
+            s.problem = explain(e)
+            Media {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- decode and upload
+
+// `ui.app.Runner` owns the window and carries the messages.
+
+// Copy pixels to the graphics card. The same image slot is used again, so old pixels are released.
+fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, pixels: view image.Image) needs { ui.WindowHost } {
+    let old = s.picture
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        s.picture = w.replace_image(old, pixels.pixels, pixels.w.to_u64(), pixels.h.to_u64())
+    }
+    if s.picture.is_none() { s.problem = "The graphics card did not accept this picture." }
+    r.invalidate(ui.app.MAIN)
+}
+
+// Decode a still picture when the window needs a different size. Return the size in memory.
+fn refresh_still(path: str, loaded: u32, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> u32 needs { std.sys.Fs, ui.WindowHost } fails { std.sys.IoError, image.Error } {
+    let wanted = slides.view.eighths_for(s.cam.zoom, s.stage.scale)
+    if !slides.view.must_reload(loaded, wanted, s.cam.fit) { return loaded }
+    let bytes = std.sys.Fs.read(path)?
+    let pixels = slides.picture.decode_still(bytes, wanted)?
+    upload(mut r, mut s, pixels)
+    wanted
+}
+
+// Show the next GIF frame when its time comes, and set the time for the one after it.
+fn refresh_movie(mut movie: slides.picture.Movie, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } fails { image.Error } {
+    if !s.tick { return }
+    s.tick = false
+    let show_ms = slides.picture.next_frame(mut movie)?
+    let now = std.perf.now_ns()
+    let due = if s.due_ns == 0 { now } else { s.due_ns }
+    s.due_ns = slides.picture.next_due(due, now, show_ms)
+    upload(mut r, mut s, movie.reader.frame())
+}
+
+// Bring the picture up to date with the state.
+// `take` moves the movie out, because Blood cannot change a value inside an Option in place.
+// The movie goes back after each frame. A damaged GIF does not go back, so it stops.
+fn refresh(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost } fails { std.sys.IoError, image.Error } {
+    if !slides.view.is_ready(s.src, s.stage) { return }
+    if !media.path.is_empty() {
+        media.loaded = refresh_still(media.path, media.loaded, mut r, mut s)?
+    }
+    let held = std.mem.take(mut media.movie)
+    if move held is .Some(movie) {
+        refresh_movie(mut movie, mut r, mut s)?
+        media.movie = .Some(move movie)
+    }
+}
+
+// Close the file after a failure and show the message.
+// The window must be told to draw again. Without this, it keeps its old frame.
+fn show_problem(move text: str, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    s.problem = move text
+    media = Media {}
+    r.invalidate(ui.app.MAIN)
+    r.wake_now()
+}
+
+// Call `refresh` and turn a failure into a message. The main loop calls this after each turn.
+// After a failure the file stays closed. A picture that is already on the screen stays there.
+fn refresh_or_explain(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost } {
+    try { refresh(mut media, mut r, mut s)? } catch {
+        std.sys.IoError { .. } => show_problem("Blood-slides cannot open this file.", mut media, mut r, mut s)
+        e => show_problem(explain(e), mut media, mut r, mut s)
+    }
+}
+
+// ---------------------------------------------------------------- main loop
+
+// Print one start-up step for tools/measure.mjs. `eprintln` ignores a missing console.
+fn report(on: bool, step: str) needs { std.sys.Stdio } {
+    if on { std.sys.Stdio.eprintln(step) }
+}
+
+// Run one turn: declare the window and the GIF timer, draw, then wait for input.
+fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { ui.WindowHost } {
+    r.next(mut s, { s, mut sh =>
+        sh.window(ui.app.MAIN, s.title, 1280.0, 800.0)
+        sh.on_change { info => Msg.Resized { info } }
+        if s.due_ns != 0 && !s.tick { sh.at("frame", s.due_ns, Msg.Tick) }
+    }, { _id, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) })
+}
+
+// Copy the window size into the state. The first turn has no size message.
+fn sync_stage(r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    if r.window(ui.app.MAIN) is .Some(info) {
+        s.stage = slides.view.Stage { w: info.w, h: info.h, scale: info.scale }
+        s.cam = slides.view.settle(s.cam, s.src, s.stage)
+    }
+}
+
+// Open the window, then repeat turns until the user closes it.
+// `wake_now` stops the wait for input when a new picture must appear at once.
+fn show(path: str, talk: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let s = State {}
+    let media = open_media(path, mut s)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.wake_now()
+    if !turn(mut r, mut s) { return 2 }
+    report(talk, "window")
+    sync_stage(r, mut s)
+    let waiting = talk
+    while true {
+        let before = s.picture
+        refresh_or_explain(mut media, mut r, mut s)
+        if s.picture != before { r.wake_now() }
+        if !turn(mut r, mut s) { return 0 }
+        if waiting && !s.picture.is_none() {
+            report(true, "picture")
+            waiting = false
+        }
+    }
+    0
+}
+
+// Read the arguments and start. The first argument is the file. An empty path opens an empty window.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        let talk = args.contains("--report")
+        let path = if args.len() > 0 && args[0] != "--report" { args[0].clone() } else { "" }
+        show(path, talk)
+    }
+}
