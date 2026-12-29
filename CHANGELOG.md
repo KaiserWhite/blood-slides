@@ -1,6 +1,30 @@
 # Changelog
 
-## 0.0.1 (in progress, 2026-12-28)
+## 0.0.2 (in progress, 2026-12-28)
+Purpose: play videos, open HEIC and RAW, and open a file that the user drops on the window.
+
+### Added
+- Video with sound (`win/video.c`). Purpose: play a video in the same window as pictures. It uses `IMFMediaEngine` from Windows Media Foundation in frame-server mode. Space pauses.
+- Windows picture codecs (`win/wic.c`). Purpose: open files that the `image` package cannot read. `--probe-wic <file>` prints the size.
+- Drag and drop (`win/drop.c`). Purpose: open a file without a restart. `pkg/ui` has no drag and drop on Windows, so the program adds its own window message function.
+- `src/native.blood`. Purpose: keep all calls to C code in one file.
+- `tests/native_tests.blood`. Purpose: test the C code with the real Windows codecs.
+
+### Fixed
+- ASF and MPEG files now open as videos. Purpose: Dillon's list of video types includes ASF.
+
+### Changed
+- The complexity check uses exactly `lizard` 1.26.2. This version counts each `match` arm after the first. Each run checks this count with a sample. The check also covers the C files.
+
+### Known limits
+- RAW has no test with a real camera file. Windows must have a codec for the camera.
+- The program does not handle the rotation tag of a video. No test covers a rotated video.
+- A video has no position bar and no volume control.
+- An animated WebP shows its first frame only. The `image` package does not animate WebP. Version 0.1.0 must fix this.
+- The program recognizes a video by the end of its file name.
+- `blood test` does not store results between runs. It does not accept `/DELAYLOAD` in its cache, but the build does.
+
+## 0.0.1 (2026-12-28)
 Purpose: prove that Blood can make a light Windows preview app for images, GIFs and videos.
 
 ### Added
@@ -20,4 +44,3 @@ Purpose: prove that Blood can make a light Windows preview app for images, GIFs 
 - The program ignores the rotation tag of a photo. The `image` package does not apply it.
 - The largest picture is 67 million pixels. This is a limit of the `image` package.
 - A decode stops the window until it ends. This is visible when a zoom needs the full size of a large photo.
-- The complexity check counts a `match` as one branch.

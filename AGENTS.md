@@ -14,6 +14,12 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 - `BLOOD_CC`: `%USERPROFILE%\scoop\apps\llvm\current\bin\clang.exe`
 - The Windows SDK in `C:\Program Files (x86)` is too old for `pkg/ui`. Set `INCLUDE` and `LIB` to the MSVC 14.29.30133 folders and to `%USERPROFILE%\Tools\winsdk-10.0.26100`.
 
+## Code map
+- `src/main.blood`: window, input, main loop. `src/view.blood`: fit and zoom math. `src/picture.blood`: decoding in Blood.
+- `src/native.blood`: the bridge to the C code in `win/`. `win/native.h` describes each C function.
+- `win/video.c`: Media Foundation. `win/wic.c`: Windows picture codecs. `win/drop.c`: drag and drop.
+- A new C function needs a line in `win/native.h` and in `src/native.blood`. A new C file needs a line in `package.blood`.
+
 ## Rules
 - One writer works in this repo at a time.
 - Do not commit, push or delete without Dillon's word.

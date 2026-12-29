@@ -1,0 +1,102 @@
+// The bridge to the C code in win/. Blood code calls the functions below, not the C functions.
+// Related: win/native.h describes each C function. package.blood lists the C files and the symbols.
+// Change win/native.h, this file and package.blood together.
+namespace slides.native
+
+// The C functions. A function that needs `Win` can call Windows. `main` provides it.
+pub extern service Win {
+    fn print(text: [u8]) = "slides_print";
+    fn wic_size(path: [u8], mut size: [u32]) -> i32 = "slides_wic_size";
+    fn wic_decode(path: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "slides_wic_decode";
+    fn video_open(path: [u8]) -> u64 = "slides_video_open";
+    fn video_poll(video: u64, mut info: [u32]) -> i32 = "slides_video_poll";
+    fn video_frame(video: u64, w: u32, h: u32, force: u32, mut out: [u8]) -> i32 = "slides_video_frame";
+    fn video_toggle(video: u64) = "slides_video_toggle";
+    fn video_close(video: u64) = "slides_video_close";
+    fn drop_accept() -> i32 = "slides_drop_accept";
+    fn drop_take(mut out: [u8]) -> u64 = "slides_drop_take";
+}
+
+// ---------------------------------------------------------------- errors
+
+// Windows result codes that mean "no codec for this file".
+// 0x88982F50 is WINCODEC_ERR_COMPONENTNOTFOUND. 0x88982F07 is WINCODEC_ERR_UNKNOWNIMAGEFORMAT.
+// 0xC00D36C4 is MF_E_UNSUPPORTED_BYTESTREAM_TYPE. 0xC00D36B4 is MF_E_INVALIDMEDIATYPE.
+// 0xC00D5212 is MF_E_TOPO_CODEC_NOT_FOUND. A HEIC file without the HEVC codec gives this one.
+const NO_CODEC: [u32; 5] = [0x88982F50, 0x88982F07, 0xC00D36C4, 0xC00D36B4, 0xC00D5212]
+
+// Give a Windows result code as text, for example "0x88982f50".
+pub fn code_text(code: i32) -> str {
+    let digits = "0123456789abcdef"
+    let bits = (code.to_i64() & 0xffffffff).to_u64()
+    let text = std.bytes.Bytes.new()
+    text.push_str("0x")
+    for i in 0..8 {
+        let at = (bits >> (28 - 4 * i)) & 15
+        text.push_byte(digits.byte(at))
+    }
+    text.to_str() ?? ""
+}
+
+// Change a Windows result code to an error of the `image` package. main.explain shows its message.
+pub fn error_of(code: i32) -> image.Error {
+    let bits = (code.to_i64() & 0xffffffff).to_u32()
+    for known in NO_CODEC { if known == bits { return image.Error.Unsupported } }
+    image.Error.Malformed
+}
+
+// ---------------------------------------------------------------- pictures
+
+// The size of a picture, or the Windows result code after a failure.
+@derive(Copy)
+pub struct WicSize { pub code: i32, pub w: u32, pub h: u32 }
+
+// Read the size of a picture file through the Windows codecs.
+pub fn wic_size(path: str) -> WicSize needs { Win } {
+    let size: Vec<u32> = [0, 0]
+    let code = Win.wic_size(std.bytes.of_str(path), mut size)
+    WicSize { code, w: size[0], h: size[1] }
+}
+
+// Decode a picture file at `w` x `h` through the Windows codecs.
+pub fn wic_decode(path: str, w: u32, h: u32) -> image.Image needs { Win } fails { image.Error } {
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
+    let code = Win.wic_decode(std.bytes.of_str(path), w, h, mut pixels)
+    if code < 0 { fail error_of(code) }
+    image.Image { w, h, pixels: move pixels }
+}
+
+// ---------------------------------------------------------------- video
+
+// The state of a video. `ready` is false while the file loads. Then the size is not known.
+@derive(Copy)
+pub struct VideoInfo { pub ready: bool, pub running: bool, pub w: u32, pub h: u32 }
+
+// Read the state of a video.
+pub fn video_info(video: u64) -> VideoInfo needs { Win } fails { image.Error } {
+    let info: Vec<u32> = [0, 0, 0]
+    let code = Win.video_poll(video, mut info)
+    if code < 0 { fail error_of(code) }
+    VideoInfo { ready: code > 0, running: info[2] != 0, w: info[0], h: info[1] }
+}
+
+// Copy a new video frame to `pixels` (BGRA). Return false when there is no new frame.
+pub fn video_frame(video: u64, w: u32, h: u32, force: bool, mut pixels: Vec<u8>) -> bool needs { Win } fails { image.Error } {
+    let need = w.to_u64() * h.to_u64() * 4
+    if pixels.len() != need { pixels = Vec.filled(need, 0u8) }
+    let code = Win.video_frame(video, w, h, if force { 1 } else { 0 }, mut pixels)
+    if code < 0 { fail error_of(code) }
+    code > 0
+}
+
+// ---------------------------------------------------------------- drag and drop
+
+// Give the path of a file that the user dropped on the window. Each drop gives its path once.
+// A Windows path has at most 32767 characters, but a longer buffer for each turn wastes time.
+// 4096 bytes hold all normal paths. The C code ignores a path that does not fit.
+pub fn take_drop() -> Option<str> needs { Win } {
+    let bytes: Vec<u8> = Vec.filled(4096, 0u8)
+    let count = Win.drop_take(mut bytes)
+    if count == 0 { return .None }
+    (try std.text.from_utf8(bytes.slice(0, count))).ok()
+}

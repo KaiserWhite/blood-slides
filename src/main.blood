@@ -1,22 +1,26 @@
-// The program: it opens one window, shows one picture and handles the keys and the wheel.
+// The program: it opens one window, shows one picture or video and handles the input.
 // Related: src/view.blood has the fit and zoom math. src/picture.blood decodes the file.
+// src/native.blood calls Windows for video, HEIC, RAW, and drag and drop.
 //
 // Use: blood-slides.exe <file> [--report]
+//      blood-slides.exe --probe-wic <file>     prints the picture size that the Windows codecs give
 // `--report` prints one line for each start-up step. tools/measure.mjs reads these lines.
 namespace slides.main
 
 // ---------------------------------------------------------------- types
 
-// Everything the user can do, and the GIF timer.
+// Everything the user can do, and the GIF timer. `Toggle` pauses or starts a video.
 @derive(Copy)
 pub enum Msg {
     Resized { info: ui.WindowInfo }
     Wheel { dy: f32, x: f32, y: f32 }
     Tick
+    Toggle
     Close
 }
 
 // The state that the draw function reads. `due_ns` is the time of the next GIF frame, or 0.
+// `toggle` is true after the user pressed Space, until `steer_video` handles it.
 pub struct State {
     src: slides.view.Extent = slides.view.Extent {}
     stage: slides.view.Stage = slides.view.Stage {}
@@ -26,16 +30,26 @@ pub struct State {
     problem: str = ""
     due_ns: u64 = 0
     tick: bool = false
+    toggle: bool = false
 }
 
-// The open file. A still picture has a `path` and its decoded size in eighths (0 = not decoded).
+// The open file. A still picture has a `path`. `wic` is true when the Windows codecs must decode it.
 // The program reads a still picture again when it needs more detail.
-// A GIF has a `movie`. An empty window has neither.
+// A GIF has a `movie`. An empty window has none of them.
+// A video has a `video` handle from src/native.blood (0 = none). `frame` holds its current pixels.
+// `loaded` is the decoded size of a still picture or a video, in eighths (0 = not decoded).
 pub struct Media {
     path: str = ""
+    wic: bool = false
     loaded: u32 = 0
     movie: Option<slides.picture.Movie> = .None
+    video: u64 = 0
+    frame: Vec<u8> = []
 }
+
+// The wait between two looks at a running video, in milliseconds. This is short enough for 60 frames
+// each second. A look without a new frame does not draw the window.
+const VIDEO_WAIT_MS: u64 = 8
 
 // ---------------------------------------------------------------- draw
 
@@ -81,6 +95,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
     }
     v.key(.Escape, ui.Mods {}, Msg.Close)
+    v.key(.Space, ui.Mods {}, Msg.Toggle)
 }
 
 // ---------------------------------------------------------------- update
@@ -98,6 +113,9 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tick => {
             s.tick = true
         }
+        .Toggle => {
+            s.toggle = true
+        }
         .Close => cmds.quit()
     }
 }
@@ -113,9 +131,33 @@ fn explain(e: image.Error) -> str {
     }
 }
 
+// Open a video. Windows reads the file itself, so a large video does not enter memory.
+// The picture size is known later. `refresh_video` stores it.
+fn open_video(path: str) -> Media needs { slides.native.Win } fails { image.Error } {
+    let video = slides.native.Win.video_open(std.bytes.of_str(path))
+    if video == 0 { fail image.Error.Malformed }
+    Media { video }
+}
+
+// Open a picture through the Windows codecs, for example HEIC or RAW.
+// The size limit is the same as for other pictures.
+fn open_wic(path: str, mut s: State) -> Media needs { slides.native.Win } fails { image.Error } {
+    let size = slides.native.wic_size(path)
+    if size.code < 0 { fail slides.native.error_of(size.code) }
+    if size.w.to_u64() * size.h.to_u64() > slides.picture.limits().max_pixels {
+        fail image.Error.PixelLimit { w: size.w, h: size.h }
+    }
+    s.src = slides.view.Extent { w: size.w.to_f32(), h: size.h.to_f32() }
+    Media { path: path.clone(), wic: true }
+}
+
 // Read the file header, store the picture size and choose still or moving.
-fn open_bytes(path: str, move bytes: Vec<u8>, mut s: State) -> Media fails { image.Error } {
-    let head = image.inspect(bytes, slides.picture.limits())?
+// The `image` package does not know each kind of file. Windows can have a codec for the others.
+fn open_bytes(path: str, move bytes: Vec<u8>, mut s: State) -> Media needs { slides.native.Win } fails { image.Error } {
+    let head = try { image.inspect(bytes, slides.picture.limits())? } catch {
+        image.Error.Unsupported => return open_wic(path, mut s)?
+        e => fail e
+    }
     s.src = slides.view.Extent { w: head.w.to_f32(), h: head.h.to_f32() }
     if head.format == .Gif {
         s.tick = true
@@ -125,10 +167,11 @@ fn open_bytes(path: str, move bytes: Vec<u8>, mut s: State) -> Media fails { ima
 }
 
 // Open the file at `path`. A problem becomes a message in the window.
-fn open_media(path: str, mut s: State) -> Media needs { std.sys.Fs } {
+fn open_media(path: str, mut s: State) -> Media needs { std.sys.Fs, slides.native.Win } {
     if path.is_empty() { return Media {} }
     s.title = std.path.file_name_in(.Windows, path) ?? path.clone()
     try {
+        if slides.picture.is_video(path) { return open_video(path)? }
         let bytes = std.sys.Fs.read(path)?
         open_bytes(path, move bytes, mut s)?
     } catch {
@@ -157,12 +200,21 @@ fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, pixels: view ima
     r.invalidate(ui.app.MAIN)
 }
 
+// Decode a still picture at `eighths`/8 of its size, with the Windows codecs or the `image` package.
+fn decode_file(path: str, wic: bool, eighths: u32, src: slides.view.Extent) -> image.Image needs { std.sys.Fs, slides.native.Win } fails { std.sys.IoError, image.Error } {
+    if wic {
+        let w = slides.picture.reduced(src.w.to_u32(), eighths)
+        let h = slides.picture.reduced(src.h.to_u32(), eighths)
+        return slides.native.wic_decode(path, w, h)?
+    }
+    slides.picture.decode_still(std.sys.Fs.read(path)?, eighths)?
+}
+
 // Decode a still picture when the window needs a different size. Return the size in memory.
-fn refresh_still(path: str, loaded: u32, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> u32 needs { std.sys.Fs, ui.WindowHost } fails { std.sys.IoError, image.Error } {
+fn refresh_still(path: str, wic: bool, loaded: u32, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> u32 needs { std.sys.Fs, ui.WindowHost, slides.native.Win } fails { std.sys.IoError, image.Error } {
     let wanted = slides.view.eighths_for(s.cam.zoom, s.stage.scale)
     if !slides.view.must_reload(loaded, wanted, s.cam.fit) { return loaded }
-    let bytes = std.sys.Fs.read(path)?
-    let pixels = slides.picture.decode_still(bytes, wanted)?
+    let pixels = decode_file(path, wic, wanted, s.src)?
     upload(mut r, mut s, pixels)
     wanted
 }
@@ -178,13 +230,54 @@ fn refresh_movie(mut movie: slides.picture.Movie, mut r: ui.app.Runner<ui.app.Ma
     upload(mut r, mut s, movie.reader.frame())
 }
 
+// Copy a video frame to the graphics card. A video uses external slot 1, not an image slot:
+// `pkg/ui` keeps a second copy of each image in memory, but not of an external slot.
+fn upload_frame(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, pixels: [u8], w: u32, h: u32) needs { ui.WindowHost } {
+    let .Some(slot) = ui.ExternalSlot.new(1) else { return }
+    let done = false
+    let _ = r.with_window(ui.app.MAIN) { mut win =>
+        done = win.upload_external(slot, pixels, w.to_u64(), h.to_u64(), .Bgra8)
+    }
+    s.picture = if done { ui.ImageId.external(slot) } else { ui.ImageId.none() }
+    if !done { s.problem = "The graphics card did not accept this picture." }
+    r.invalidate(ui.app.MAIN)
+}
+
+// Handle Space and set the wait time of the main loop. A video that runs needs short waits.
+fn steer_video(video: u64, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> slides.native.VideoInfo needs { slides.native.Win } fails { image.Error } {
+    if s.toggle { slides.native.Win.video_toggle(video) }
+    s.toggle = false
+    let info = slides.native.video_info(video)?
+    let busy = info.running || !info.ready
+    r.set_idle_wait_ms(if busy { VIDEO_WAIT_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+    info
+}
+
+// Show the next video frame when there is one. The main loop calls this after each turn.
+// A paused video has no new frame, but a larger window or a zoom can need more detail.
+fn refresh_video(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost, slides.native.Win } fails { image.Error } {
+    let info = steer_video(media.video, mut r, mut s)?
+    if !info.ready { return }
+    s.src = slides.view.Extent { w: info.w.to_f32(), h: info.h.to_f32() }
+    if !slides.view.is_ready(s.src, s.stage) { return }
+    s.cam = slides.view.settle(s.cam, s.src, s.stage)
+    let wanted = slides.view.eighths_for(s.cam.zoom, s.stage.scale)
+    let force = slides.view.must_reload(media.loaded, wanted, s.cam.fit)
+    let w = slides.picture.reduced(info.w, wanted)
+    let h = slides.picture.reduced(info.h, wanted)
+    if !slides.native.video_frame(media.video, w, h, force, mut media.frame)? { return }
+    media.loaded = wanted
+    upload_frame(mut r, mut s, media.frame, w, h)
+}
+
 // Bring the picture up to date with the state.
 // `take` moves the movie out, because Blood cannot change a value inside an Option in place.
 // The movie goes back after each frame. A damaged GIF does not go back, so it stops.
-fn refresh(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost } fails { std.sys.IoError, image.Error } {
+fn refresh(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Win } fails { std.sys.IoError, image.Error } {
+    if media.video != 0 { return refresh_video(mut media, mut r, mut s)? }
     if !slides.view.is_ready(s.src, s.stage) { return }
     if !media.path.is_empty() {
-        media.loaded = refresh_still(media.path, media.loaded, mut r, mut s)?
+        media.loaded = refresh_still(media.path, media.wic, media.loaded, mut r, mut s)?
     }
     let held = std.mem.take(mut media.movie)
     if move held is .Some(movie) {
@@ -193,22 +286,54 @@ fn refresh(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Stat
     }
 }
 
+// Close the file. A video stops, and the main loop waits without a time limit again.
+fn close_media(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { slides.native.Win } {
+    if media.video != 0 { slides.native.Win.video_close(media.video) }
+    media = Media {}
+    r.set_idle_wait_ms(ui.app.DEFAULT_IDLE_WAIT_MS)
+}
+
 // Close the file after a failure and show the message.
 // The window must be told to draw again. Without this, it keeps its old frame.
-fn show_problem(move text: str, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+fn show_problem(move text: str, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost, slides.native.Win } {
     s.problem = move text
-    media = Media {}
+    close_media(mut media, mut r)
     r.invalidate(ui.app.MAIN)
     r.wake_now()
 }
 
 // Call `refresh` and turn a failure into a message. The main loop calls this after each turn.
 // After a failure the file stays closed. A picture that is already on the screen stays there.
-fn refresh_or_explain(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost } {
+fn refresh_or_explain(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Win } {
     try { refresh(mut media, mut r, mut s)? } catch {
         std.sys.IoError { .. } => show_problem("Blood-slides cannot open this file.", mut media, mut r, mut s)
         e => show_problem(explain(e), mut media, mut r, mut s)
     }
+}
+
+// ---------------------------------------------------------------- drag and drop
+
+// Release the picture on the graphics card. A video frame and an image use different slots.
+fn clear_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    let old = s.picture
+    let slot = ui.ExternalSlot.new(1)
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        w.release_image(old)
+        if old.is_external() && slot is .Some(used) { w.clear_external(used) }
+    }
+    s.picture = ui.ImageId.none()
+}
+
+// Open a dropped file in place of the current file. The new file starts with a new state.
+// win/drop.c receives the drop during `turn`, so the main loop calls this after each turn.
+fn open_dropped(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Win } {
+    let .Some(path) = slides.native.take_drop() else { return }
+    close_media(mut media, mut r)
+    clear_picture(mut r, mut s)
+    s = State {}
+    media = open_media(path, mut s)
+    sync_stage(r, mut s)
+    r.invalidate(ui.app.MAIN)
 }
 
 // ---------------------------------------------------------------- main loop
@@ -235,9 +360,25 @@ fn sync_stage(r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.Windo
     }
 }
 
-// Open the window, then repeat turns until the user closes it.
+// Repeat turns until the user closes the window.
 // `wake_now` stops the wait for input when a new picture must appear at once.
-fn show(path: str, talk: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+fn run_turns(talk: bool, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, slides.native.Win } {
+    let waiting = talk
+    while true {
+        open_dropped(mut media, mut r, mut s)
+        let before = s.picture
+        refresh_or_explain(mut media, mut r, mut s)
+        if s.picture != before { r.wake_now() }
+        if !turn(mut r, mut s) { return }
+        if waiting && !s.picture.is_none() {
+            report(true, "picture")
+            waiting = false
+        }
+    }
+}
+
+// Open the window and the file, then run until the user closes the window.
+fn show(path: str, talk: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, slides.native.Win } {
     let s = State {}
     let media = open_media(path, mut s)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -246,24 +387,26 @@ fn show(path: str, talk: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, ui.Windo
     if !turn(mut r, mut s) { return 2 }
     report(talk, "window")
     sync_stage(r, mut s)
-    let waiting = talk
-    while true {
-        let before = s.picture
-        refresh_or_explain(mut media, mut r, mut s)
-        if s.picture != before { r.wake_now() }
-        if !turn(mut r, mut s) { return 0 }
-        if waiting && !s.picture.is_none() {
-            report(true, "picture")
-            waiting = false
-        }
-    }
+    let _ = slides.native.Win.drop_accept()
+    run_turns(talk, mut media, mut r, mut s)
+    close_media(mut media, mut r)
     0
+}
+
+// Print the picture size that the Windows codecs give. Return 1 after a failure.
+fn probe_wic(path: str) -> u8 needs { slides.native.Win } {
+    let size = slides.native.wic_size(path)
+    let good = size.code >= 0
+    let line = if good { "${size.w} x ${size.h}\n" } else { "error ${slides.native.code_text(size.code)}\n" }
+    slides.native.Win.print(std.bytes.of_str(line))
+    if good { 0 } else { 1 }
 }
 
 // Read the arguments and start. The first argument is the file. An empty path opens an empty window.
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, slides.native.Win } {
         let args = std.os.args()
+        if args.len() == 2 && args[0] == "--probe-wic" { return probe_wic(args[1]) }
         let talk = args.contains("--report")
         let path = if args.len() > 0 && args[0] != "--report" { args[0].clone() } else { "" }
         show(path, talk)

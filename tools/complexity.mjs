@@ -8,7 +8,9 @@
 // The script compares the function names in the source and in the `lizard` output.
 // A difference means that `lizard` missed a function, and the check fails.
 //
-// Limit of this check: `lizard` counts a `match` as one branch, not one branch for each arm.
+// A `match` counts one branch for each arm after the first. `lizard` 1.26.2 does this, but other versions
+// can differ. The script uses exactly that version, and `SAMPLE` proves the count in each run.
+// `lizard` reads .c files directly. A C function has no name comparison.
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +18,11 @@ import { tmpdir } from "node:os";
 import { basename, extname, join, relative, resolve } from "node:path";
 
 const LIMIT = 10;
+const LIZARD = "lizard@1.26.2";
+
+// A function with a known complexity: 1, plus 3 for the arms after the first, plus 1 for the `if`.
+const SAMPLE = "fn sample(n: u64) -> u64 {\n  match n {\n    .A { x } => 1\n    .B => { if x { 2 } }\n    .C => 3\n    _ => 4\n  }\n}\n";
+const SAMPLE_COMPLEXITY = 5;
 const root = resolve(import.meta.dirname, "..");
 const SKIP = new Set([".git", ".blood", "_local", "node_modules"]);
 
@@ -40,6 +47,12 @@ function stripClauses(code) {
   return code.replace(/\b(?:needs|fails)\s*\{[^{}]*\}/g, "");
 }
 
+// Remove the inside of `extern service X { .. }`. It declares C functions, which have no Blood body.
+// The line breaks stay, so line numbers stay correct.
+function stripExterns(code) {
+  return code.replace(/\bextern\s+service\s+\w+\s*\{[^{}]*\}/g, (hit) => hit.replace(/[^\n]/g, ""));
+}
+
 // List the function names. `Type.name` becomes `name`, because `lizard` reports the last part.
 function functionNames(code) {
   return [...code.matchAll(/\bfn\s+([\w.#]+)\s*(?:<[^(]*>)?\s*\(/g)].map((hit) => hit[1].split(".").pop());
@@ -53,7 +66,7 @@ function csvFields(line) {
 // Run `lizard` and return one record for each function.
 // The columns are: lines, complexity, tokens, parameters, length, location, file, name, ...
 function runLizard(paths) {
-  const run = spawnSync("uvx", ["lizard", "-C", String(LIMIT), "--csv", ...paths], { encoding: "utf8" });
+  const run = spawnSync("uvx", [LIZARD, "-C", String(LIMIT), "--csv", ...paths], { encoding: "utf8" });
   if (run.error || !run.stdout) {
     console.error(`lizard did not run: ${run.error ?? run.stderr}`);
     process.exit(1);
@@ -65,10 +78,25 @@ function runLizard(paths) {
 
 // Write the copy of one Blood file. A number in the name keeps equal file names apart.
 function makeCopy(path, index, folder) {
-  const code = stripClauses(stripText(readFileSync(path, "utf8")));
+  const code = stripExterns(stripClauses(stripText(readFileSync(path, "utf8"))));
   const copy = join(folder, `${index}-${basename(path, ".blood")}.rs`);
   writeFileSync(copy, code);
   return { path, copy, names: functionNames(code) };
+}
+
+// Write the sample next to the copies.
+function makeSample(folder) {
+  const copy = join(folder, "sample.rs");
+  writeFileSync(copy, SAMPLE);
+  return copy;
+}
+
+// Take the sample out of the records and check its count. A wrong count makes all other counts useless.
+function sampleProblem(copy, records) {
+  const at = records.findIndex((r) => r.file === resolve(copy));
+  const [found] = at < 0 ? [] : records.splice(at, 1);
+  if (found?.complexity === SAMPLE_COMPLEXITY) return [];
+  return [`${LIZARD} gives ${found?.complexity} for the sample. The correct count is ${SAMPLE_COMPLEXITY}.`];
 }
 
 // Compare the names in one source file with the `lizard` records for its copy.
@@ -96,8 +124,9 @@ function main() {
     mkdirSync(folder, { recursive: true });
     const items = sources.filter((p) => extname(p) === ".blood").map((p, i) => makeCopy(p, i, folder));
     const others = sources.filter((p) => extname(p) !== ".blood");
-    const records = runLizard([...items.map((i) => i.copy), ...others]);
-    const problems = [...items.flatMap((i) => countProblem(i, records)), ...limitProblems(records, items)];
+    const sample = makeSample(folder);
+    const records = runLizard([sample, ...items.map((i) => i.copy), ...others]);
+    const problems = [...sampleProblem(sample, records), ...items.flatMap((i) => countProblem(i, records)), ...limitProblems(records, items)];
     problems.forEach((p) => console.error(`complexity: ${p}`));
     const expected = items.reduce((sum, i) => sum + i.names.length, 0);
     const worst = Math.max(0, ...records.map((r) => r.complexity));

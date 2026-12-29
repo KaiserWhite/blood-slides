@@ -1,7 +1,7 @@
 // The package file for Blood-slides. After you change `deps`, run: node tools/blood.mjs pkg lock
 Package {
     name: "slides"
-    version: "0.0.1"
+    version: "0.0.2"
     entry: "slides.main.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -14,7 +14,17 @@ Package {
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["tests/*_tests.blood"] }
         Batch { name: "app", include: ["src/*.blood", "tests/window_check.blood"] }
     ]
-    // This link flag makes a window program. Explorer then opens no console window.
-    ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
+    // `/SUBSYSTEM:WINDOWS` makes a window program. Explorer then opens no console window.
+    // `/DELAYLOAD` loads Media Foundation at the first video, so a picture window does not pay for it.
+    // win/native.h describes the C functions. src/native.blood calls them.
+    ffi: Ffi {
+        symbols: ["slides_*"]
+        windows: Link {
+            c_sources: ["win/text.c", "win/wic.c", "win/video.c", "win/drop.c"]
+            include_dirs: ["win"]
+            libs: ["mfplat", "mfuuid", "windowscodecs", "ole32", "oleaut32", "shell32", "user32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:mfplat.dll"]
+        }
+    }
     windows: Windows { product: "Blood-slides", description: "Blood-slides" }
 }

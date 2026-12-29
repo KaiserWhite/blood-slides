@@ -1,0 +1,75 @@
+// Drag and drop: the window accepts one dropped file.
+// `pkg/ui` has no drag and drop on Windows. This file puts its own message function in front of
+// the function of `pkg/ui`. It handles the drop message and passes on all other messages.
+// Related: win/native.h describes each function. src/main.blood asks for a dropped file after each turn.
+//
+// All functions run on the thread of the window, so the shared data needs no lock.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+
+#include <stdlib.h>
+
+#include "native.h"
+
+// The message function of `pkg/ui`, and the path of the last dropped file (NULL = none).
+static WNDPROC next_proc;
+static wchar_t *dropped;
+
+// ---------------------------------------------------------------- receive a drop
+
+// Keep the path of the first file. When the user drops many files, the program ignores the others.
+static void keep_first(HDROP drop) {
+    UINT count = DragQueryFileW(drop, 0, NULL, 0);
+    wchar_t *path = count > 0 ? calloc((size_t)count + 1, sizeof(wchar_t)) : NULL;
+    if (path) {
+        DragQueryFileW(drop, 0, path, count + 1);
+        free(dropped);
+        dropped = path;
+    }
+    DragFinish(drop);
+}
+
+// Windows calls this function for each message. A drop message also ends the wait for input,
+// so the main loop continues and finds the path.
+static LRESULT CALLBACK drop_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == WM_DROPFILES) {
+        keep_first((HDROP)wp);
+        return 0;
+    }
+    return CallWindowProcW(next_proc, window, message, wp, lp);
+}
+
+// ---------------------------------------------------------------- set up
+
+// `EnumThreadWindows` calls this for each window of the thread. FALSE stops the search.
+static BOOL CALLBACK find_window(HWND window, LPARAM result) {
+    wchar_t name[64];
+    if (GetClassNameW(window, name, 64) == 0 || wcscmp(name, L"BloodUiWindowClass") != 0) return TRUE;
+    *(HWND *)result = window;
+    return FALSE;
+}
+
+int32_t slides_drop_accept(void) {
+    // A second call must not put `drop_proc` in front of itself.
+    if (next_proc) return 1;
+    HWND window = NULL;
+    EnumThreadWindows(GetCurrentThreadId(), find_window, (LPARAM)&window);
+    if (!window) return 0;
+    next_proc = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
+    if (!next_proc) return 0;
+    SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)drop_proc);
+    DragAcceptFiles(window, TRUE);
+    return 1;
+}
+
+// ---------------------------------------------------------------- give the path to Blood
+
+uint64_t slides_drop_take(uint8_t *out, size_t out_len) {
+    if (!dropped) return 0;
+    int room = out_len > INT_MAX ? INT_MAX : (int)out_len;
+    int count = WideCharToMultiByte(CP_UTF8, 0, dropped, (int)wcslen(dropped), (char *)out, room, NULL, NULL);
+    free(dropped);
+    dropped = NULL;
+    return count > 0 ? (uint64_t)count : 0;
+}

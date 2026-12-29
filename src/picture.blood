@@ -8,6 +8,18 @@ pub fn limits() -> image.Caps {
     image.Caps { max_pixels: image.MAX_RASTER_PIXELS, max_chunks: 1_000_000 }
 }
 
+// The file name endings of videos. Windows Media Foundation plays these files.
+const VIDEO_ENDINGS: [str; 11] = ["mp4", "m4v", "mov", "wmv", "asf", "avi", "mkv", "webm", "3gp", "mpg", "mpeg"]
+
+// Report whether the name of a file is a video name. A video can be very large, so the program
+// must decide this before it reads the file.
+pub fn is_video(path: str) -> bool {
+    let ending = std.path.extension_in(.Windows, path) ?? ""
+    let small = std.text.ascii_lower_str(ending)
+    for known in VIDEO_ENDINGS { if known == small { return true } }
+    false
+}
+
 // Give the size of the picture after a decode at `eighths`/8. The result rounds up.
 pub fn reduced(value: u32, eighths: u32) -> u32 {
     ((value.to_u64() * eighths.to_u64() + 7) / 8).to_u32()
