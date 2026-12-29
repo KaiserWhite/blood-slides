@@ -16,6 +16,8 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 
 ## Code map
 - `src/main.blood`: window, input, main loop. `src/view.blood`: fit and zoom math. `src/picture.blood`: decoding in Blood.
+- `src/webp.blood`: the frames of an animated WebP. `src/picture.blood` plays GIF and WebP with the same code.
+- `tests/webp_check.blood`: compares the frames of a WebP file with reference pictures. Its first lines show the command.
 - `src/browse.blood`: arrow keys, mouse drag, zoom keys and turns. It has the same namespace as `src/main.blood`.
 - `src/folder.blood`: the file list and the natural order. `src/orient.blood`: the EXIF tag and the turn of pixels.
 - `src/panel.blood`: draws the toolbar and the film strip, and handles their messages. It has the same namespace as `src/main.blood`.

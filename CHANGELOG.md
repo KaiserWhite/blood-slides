@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.5 (in progress, 2026-12-28)
+Purpose: an animated WebP moves, as a GIF does.
+
+### Added
+- Animated WebP (`src/webp.blood`). Purpose: show the correct frames at the correct times. The program finds the frames in the file and applies the blend, the clear and the transparency. The `image` package decodes each frame as a still WebP.
+- The animation repeats as the file says. After the last play, the last frame stays and the timer stops.
+- `tests/webp_check.blood`. Purpose: compare the frames of a file with reference pictures. `npm test` does not run it.
+
+### Changed
+- GIF and animated WebP use the same playback code (`Movie` in `src/picture.blood`).
+
+### Decisions
+- The parser is in Blood and does not use the Windows codec (WIC). Purpose: no new C code, and the same result on each PC. WIC needs a WebP codec from Windows, and the program would still have to draw the frames on a canvas.
+
+### Known limits
+- The program ignores the background color of the file, as web browsers do.
+- A file that ends too early shows the message for a damaged file. It does not show its first frames.
+- Damage in a later frame stops the animation at the last good frame. No message shows.
+- `pkg/ui` mixes half-transparent pixels in linear light. Web browsers do not. Soft edges and shadows of a PNG or WebP look brighter than in other viewers. The next job must fix this.
+
 ## 0.0.4 (in progress, 2026-12-28)
 Purpose: a picture and GIF viewer that is as small and efficient as possible, with controls for the mouse.
 

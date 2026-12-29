@@ -8,7 +8,7 @@ namespace slides.neighbors
 // ---------------------------------------------------------------- read and decode
 
 // What the program must know about a picture before it decodes the pixels.
-// `wic` is true when the Windows codecs must decode the file. `moving` is true for a GIF.
+// `wic` is true when the Windows codecs must decode the file. `moving` is true for a GIF and an animated WebP.
 // `stored` is the size in the file. `pose` makes the stored pixels upright.
 @derive(Copy)
 pub struct Header {
@@ -61,7 +61,8 @@ pub fn read_header(path: str, bytes: [u8]) -> Header needs { slides.native.Codec
         e => fail e
     }
     let tag = if head.format == .Jpeg { slides.orient.jpeg_orientation(bytes) } else { 1 }
-    Header { moving: head.format == .Gif, stored: extent(head.w, head.h), pose: slides.orient.pose_of(tag) }
+    let moving = head.format == .Gif || slides.webp.is_animated(bytes)
+    Header { moving, stored: extent(head.w, head.h), pose: slides.orient.pose_of(tag) }
 }
 
 // Decode a picture at `eighths`/8 of its size, with the Windows codecs or the `image` package.
@@ -81,7 +82,7 @@ pub fn decode_file(path: str, head: Header, eighths: u32) -> image.Image needs {
 // ---------------------------------------------------------------- the helper thread
 
 // A decoded picture. `pixels` have the direction of the file, before any turn.
-// `eighths` is the decode size. It is 0 for a file that the helper does not decode: a GIF or a
+// `eighths` is the decode size. It is 0 for a file that the helper does not decode: a movie or a
 // damaged file. The main thread opens such a file itself and shows the message.
 pub struct Photo {
     pub path: str

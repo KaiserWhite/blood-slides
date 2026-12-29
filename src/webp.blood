@@ -1,0 +1,208 @@
+// Animated WebP: find the frames in the file and draw them on one canvas.
+// The `image` package decodes a still WebP only. So this file gives it each frame as a small still WebP.
+// Memory does not grow with the number of frames: one canvas, and one buffer for a frame that is a part of it.
+// Every function here is pure. No function reads past the data.
+// Related: src/picture.blood plays GIF and WebP with the same functions. tests/webp_tests.blood tests this file.
+//
+// The layout of the file: "RIFF", the size, "WEBP", then chunks. A chunk has a name of 4 bytes,
+// a size of 4 bytes and its content. An extra byte follows content with an odd size.
+//   VP8X  the flags and the canvas size
+//   ANIM  the background color and the number of plays
+//   ANMF  one frame: 16 bytes with the place, the time and the flags, then the chunks of a still picture
+// The program ignores the background color, as web browsers do. The canvas starts transparent.
+namespace slides.webp
+
+// ---------------------------------------------------------------- chunks
+
+// The first chunk starts after "RIFF", the size and "WEBP".
+const FIRST: u64 = 12
+
+// The content of a chunk is at `from..to`. The next chunk starts at `next`.
+@derive(Copy)
+struct Chunk { from: u64, to: u64, next: u64 }
+
+// Find the next chunk with this name. Start at the chunk at `start`. Give nothing at the end of the file.
+// A chunk that ends after the end of the file is damage.
+fn find_chunk(bytes: [u8], start: u64, name: [u8]) -> Option<Chunk> fails { image.Error } {
+    if bytes.len() < FIRST { fail image.Error.Malformed }
+    let end = std.num.min(8 + std.bytes.load_u32_le(bytes, 4).to_u64(), bytes.len())
+    let at = start
+    while at < end {
+        if end - at < 8 { fail image.Error.Malformed }
+        let size = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        let from = at + 8
+        let next = from + size + size % 2
+        if next > end { fail image.Error.Malformed }
+        if std.bytes.eq(bytes[at..at + 4], name) { return .Some(Chunk { from, to: from + size, next }) }
+        at = next
+    }
+    .None
+}
+
+// Report whether the file is an animated WebP. Bit 2 of the VP8X flags tells it.
+pub fn is_animated(bytes: [u8]) -> bool {
+    bytes.len() > 20 && std.bytes.eq(bytes[8..16], b"WEBPVP8X") && bytes[20] & 2 != 0
+}
+
+// ---------------------------------------------------------------- one frame
+
+// A rectangle on the canvas, in pixels. A width of 0 means "no rectangle".
+@derive(Copy)
+struct Area { x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0 }
+
+// What the file says about one frame. `blend` puts the frame over the canvas. Without it, the frame
+// replaces the pixels. `clear` makes the area transparent before the next frame.
+@derive(Copy)
+struct Frame { area: Area, show_ms: u32, blend: bool, clear: bool }
+
+// The frame header has this many bytes.
+const FRAME_HEAD: u64 = 16
+
+// Read the frame header. The file stores half of x and y, and one less than the width and the height.
+// A frame outside the canvas is damage.
+fn read_frame(bytes: [u8], chunk: Chunk, wide: u64, high: u64) -> Frame fails { image.Error } {
+    if chunk.to - chunk.from < FRAME_HEAD { fail image.Error.Malformed }
+    let head = bytes[chunk.from..chunk.from + FRAME_HEAD]
+    let area = Area {
+        x: std.bytes.load_u24_le(head, 0).to_u64() * 2
+        y: std.bytes.load_u24_le(head, 3).to_u64() * 2
+        w: std.bytes.load_u24_le(head, 6).to_u64() + 1
+        h: std.bytes.load_u24_le(head, 9).to_u64() + 1
+    }
+    if area.x + area.w > wide || area.y + area.h > high { fail image.Error.Malformed }
+    Frame { area, show_ms: std.bytes.load_u24_le(head, 12), blend: head[15] & 2 == 0, clear: head[15] & 1 != 0 }
+}
+
+// Report whether the picture data of a frame can have transparent pixels.
+// Lossy data has a separate ALPH chunk for them. Lossless data (VP8L) has a flag in its fifth byte.
+fn has_alpha(data: [u8]) -> bool {
+    if data.len() < 13 { return false }
+    if std.bytes.eq(data[0..4], b"ALPH") { return true }
+    std.bytes.eq(data[0..4], b"VP8L") && data[12] & 0x10 != 0
+}
+
+// Make a still WebP file from the picture data of one frame.
+// The VP8X chunk has the size of the frame. The `image` package refuses data with a different size,
+// so a damaged frame cannot ask for more memory than its area needs.
+fn still_file(data: [u8], area: Area, alpha: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(30 + data.len())
+    out.push_bytes(b"RIFF")
+    out.push_u32_le((22 + data.len()).to_u32())
+    out.push_bytes(b"WEBPVP8X")
+    out.push_u32_le(10)
+    out.push_u32_le(if alpha { 0x10 } else { 0 })
+    out.push_u24_le((area.w - 1).to_u32())
+    out.push_u24_le((area.h - 1).to_u32())
+    out.push_bytes(data)
+    out
+}
+
+// ---------------------------------------------------------------- canvas
+
+// Make an area of the canvas transparent. `wide` is the width of the canvas.
+fn clear_area(mut canvas: [u8], wide: u64, area: Area) {
+    for y in area.y..area.y + area.h {
+        let at = (y * wide + area.x) * 4
+        std.slice.fill(mut canvas[at..at + area.w * 4], 0u8)
+    }
+}
+
+// Mix one color of a frame pixel with the canvas. `a` and `b` are the weights of the two pixels.
+fn mix(top: u8, a: u32, under: u8, b: u32) -> u8 {
+    ((top.to_u32() * a + under.to_u32() * b + (a + b) / 2) / (a + b)).to_u8()
+}
+
+// Put one row of frame pixels over a row of the canvas. The colors are not multiplied by the alpha value.
+fn blend_row(top: [u8], mut under: [u8]) {
+    for p in 0..top.len() / 4 {
+        let i = p * 4
+        let a = top[i + 3].to_u32()
+        if a == 0 { continue }
+        // The canvas pixel counts only as much as the frame pixel lets through.
+        let b = under[i + 3].to_u32() * (255 - a) / 255
+        for c in i..i + 3 { under[c] = mix(top[c], a, under[c], b) }
+        under[i + 3] = (a + b).to_u8()
+    }
+}
+
+// Put the pixels of a frame on its area of the canvas.
+fn draw_area(pixels: [u8], mut canvas: [u8], wide: u64, area: Area, blend: bool) {
+    let row = area.w * 4
+    for y in 0..area.h {
+        let from = pixels[y * row..(y + 1) * row]
+        let at = ((area.y + y) * wide + area.x) * 4
+        if blend { blend_row(from, mut canvas[at..at + row]) } else { let _ = std.slice.copy_bytes(mut canvas[at..at + row], from) }
+    }
+}
+
+// ---------------------------------------------------------------- play
+
+// An open animation. `canvas` shows the last frame. `at` is the place of the next chunk.
+// `old` is the area to clear before the next frame.
+// `plays` is the number of plays in the file, and 0 means "without end". `played` counts the finished plays.
+// `part` holds the pixels of a frame that does not replace the full canvas.
+pub struct Reader {
+    canvas: image.Image
+    part: Vec<u8> = []
+    at: u64 = FIRST
+    old: Area = Area {}
+    plays: u64 = 0
+    played: u64 = 0
+}
+
+// Open an animated WebP. `image.inspect` checks the canvas size and the first frame.
+pub fn open(bytes: [u8]) -> Reader fails { image.Error } {
+    let head = image.inspect(bytes, slides.picture.limits())?
+    let .Some(anim) = find_chunk(bytes, FIRST, b"ANIM")? else { fail image.Error.Malformed }
+    if anim.to - anim.from < 6 { fail image.Error.Malformed }
+    let pixels: Vec<u8> = Vec.filled(head.w.to_u64() * head.h.to_u64() * 4, 0u8)
+    Reader {
+        canvas: image.Image { w: head.w, h: head.h, pixels: move pixels }
+        plays: std.bytes.load_u16_le(bytes, anim.from + 4).to_u64()
+    }
+}
+
+// Decode one frame and draw it on the canvas. A frame that replaces the full canvas needs no second buffer.
+fn draw_frame(bytes: [u8], chunk: Chunk, mut r: Reader) -> u32 fails { image.Error } {
+    let (wide, high) = (r.canvas.w.to_u64(), r.canvas.h.to_u64())
+    let frame = read_frame(bytes, chunk, wide, high)?
+    let data = bytes[chunk.from + FRAME_HEAD..chunk.to]
+    let alpha = has_alpha(data)
+    let still = still_file(data, frame.area, alpha)
+    let blend = frame.blend && alpha
+    if !blend && frame.area.w == wide && frame.area.h == high {
+        r.canvas.pixels.clear()
+        let _ = image.decode_into(still, slides.picture.limits(), mut r.canvas.pixels)?
+    } else {
+        r.part.clear()
+        let _ = image.decode_into(still, slides.picture.limits(), mut r.part)?
+        clear_area(mut r.canvas.pixels, wide, r.old)
+        draw_area(r.part, mut r.canvas.pixels, wide, frame.area, blend)
+    }
+    r.old = if frame.clear { frame.area } else { Area {} }
+    frame.show_ms
+}
+
+// Go back to the first frame. The canvas becomes transparent again.
+fn rewind(mut r: Reader) {
+    let all = Area { w: r.canvas.w.to_u64(), h: r.canvas.h.to_u64() }
+    clear_area(mut r.canvas.pixels, all.w, all)
+    r.at = FIRST
+    r.old = Area {}
+}
+
+// Draw the next frame and give its time in milliseconds, as the file has it.
+// Give nothing after the last play. The last frame then stays on the canvas.
+// `bytes` must be the same file on each call. Do not use the reader again after a failure.
+pub fn next(bytes: [u8], mut r: Reader) -> Option<u32> fails { image.Error } {
+    let found = find_chunk(bytes, r.at, b"ANMF")?
+    if found is .None {
+        r.played += 1
+        if r.plays != 0 && r.played >= r.plays { return .None }
+        rewind(mut r)
+        found = find_chunk(bytes, r.at, b"ANMF")?
+    }
+    let .Some(chunk) = found else { fail image.Error.Malformed }
+    r.at = chunk.next
+    .Some(draw_frame(bytes, chunk, mut r)?)
+}

@@ -17,7 +17,8 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 ## Memory rules
 - Decode an image at the size the screen needs. Decode full size only for 100% zoom or export.
 - Keep the current image and its two neighbors. Release all others. Decode the neighbors at the size of the window.
-- Do not decode a GIF in advance.
+- Do not decode a GIF or an animated WebP in advance.
+- Keep one canvas for an animation, not all frames. An animated WebP can need one more buffer, for a frame that covers a part of the canvas.
 - Read the first 64 bytes of a file first. Read all of it only when the `image` package knows the kind.
 - Load only the visible thumbnails and 4 more on each side. Keep at most 64 thumbnails. `pkg/ui` allows 256 images.
 - Start the thread of the film strip when the strip shows for the first time.
@@ -28,7 +29,8 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - A picture opens fitted to the window. A small picture stays at 100% and does not grow.
 - The wheel zooms at the pointer. One notch changes the size by 26%. The limit is 16 screen pixels for one picture pixel.
 - The smallest zoom is the fitted size. The picture then follows the window size again.
-- A GIF repeats without end. A frame time of 10 ms or less becomes 100 ms, as in web browsers.
+- A GIF repeats without end. An animated WebP repeats as the file says, and then its last frame stays.
+- A frame time of 10 ms or less becomes 100 ms, as in web browsers.
 - F11 switches full screen. Escape closes the program.
 - Left and Right show the previous and the next file. Home and End show the first and the last file. The list wraps at both ends.
 - The list has the order of File Explorer: symbols, numbers by value, letters. Accents and capital letters do not change the place. Hidden files, folders and other files are not in the list.
@@ -60,6 +62,16 @@ Measure again with `node tools/measure.mjs --runs 5 --wait 2 empty <files>`.
 
 The memory includes the two neighbors in the folder of the file.
 The time starts before Windows creates the process. It ends when the program gives the frame to Windows.
+
+### Animated WebP
+File with 120 frames of 1920 x 1080, 25 frames per second. One run.
+
+| Value | Number |
+|---|---|
+| Private bytes 2 seconds after the start | 130.6 MB |
+| Private bytes after 3 plays, and after 5 plays | 130.6 MB |
+| Processor time for one second | 90 ms |
+| Decode time for one frame | 0.9 ms |
 
 ### Controls
 Folder with 300 photos and one GIF. Measure again with `node tools/controls.mjs memory <file>` and `node tools/controls.mjs rest <file>`.

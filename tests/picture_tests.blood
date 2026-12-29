@@ -39,14 +39,21 @@ test "a damaged file gives an error" {
     assert (try open_movie(move junk)).is_err()
 }
 
+// Copy one byte of the current frame.
+fn byte_of(m: Movie, at: u64) -> u8 {
+    let found: u8 = 0
+    with_frame(m) { canvas => found = canvas.pixels[at] }
+    found
+}
+
 test "a GIF plays its frames and starts again" {
     let m = open_movie(tiny_gif())?
-    assert next_frame(mut m)? == 50
-    assert m.reader.frame().pixels[0] == 255 && m.reader.frame().pixels[2] == 0
-    assert next_frame(mut m)? == 100
-    assert m.reader.frame().pixels[0] == 0 && m.reader.frame().pixels[2] == 255
-    assert next_frame(mut m)? == 50
-    assert m.reader.frame().pixels[0] == 255
+    assert next_frame(mut m)? == .Some(50)
+    assert byte_of(m, 0) == 255 && byte_of(m, 2) == 0
+    assert next_frame(mut m)? == .Some(100)
+    assert byte_of(m, 0) == 0 && byte_of(m, 2) == 255
+    assert next_frame(mut m)? == .Some(50)
+    assert byte_of(m, 0) == 255
 }
 
 test "frame time and the next deadline" {

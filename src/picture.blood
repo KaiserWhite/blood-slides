@@ -26,31 +26,60 @@ pub fn decode_still(bytes: [u8], eighths: u32) -> image.Image fails { image.Erro
     image.resize_with_cap(full, reduced(head.w, eighths), reduced(head.h, eighths), image.MAX_RASTER_PIXELS)?
 }
 
-// ---------------------------------------------------------------- animated GIF
+// ---------------------------------------------------------------- animated GIF and WebP
 
-// A GIF that plays. `reader` holds one canvas, so memory does not grow with the frame count.
-// `bytes` is the file. The reader needs it for each frame.
-pub struct Movie {
-    pub bytes: Vec<u8>
-    pub reader: image.GifReader
+// The part that decodes the frames. Each kind holds one canvas, so memory does not grow with the frame count.
+pub enum Frames {
+    Gif { reader: image.GifReader }
+    Webp { reader: slides.webp.Reader }
 }
 
-// Open a GIF. Call `next_frame` to get the first picture.
+// A GIF or an animated WebP that plays. `bytes` is the file. The reader needs it for each frame.
+pub struct Movie {
+    pub bytes: Vec<u8>
+    pub frames: Frames
+}
+
+// Open a GIF or an animated WebP. Call `next_frame` to get the first picture.
 pub fn open_movie(move bytes: Vec<u8>) -> Movie fails { image.Error } {
-    let reader = image.gif_open(bytes, limits())?
-    Movie { bytes: move bytes, reader: move reader }
+    let frames = if slides.webp.is_animated(bytes) { Frames.Webp { reader: slides.webp.open(bytes)? } }
+        else { Frames.Gif { reader: image.gif_open(bytes, limits())? } }
+    Movie { bytes: move bytes, frames: move frames }
+}
+
+// Give the canvas with the current frame to `use_it`. Blood cannot return a view of a value inside an enum.
+pub fn with_frame(m: Movie, use_it: image.Image -> ()) {
+    match m.frames {
+        .Gif { reader } => use_it(reader.frame())
+        .Webp { reader } => use_it(reader.canvas)
+    }
 }
 
 // Draw the next frame into the canvas and return its display time in milliseconds.
-// The movie starts again after the last frame.
-pub fn next_frame(mut m: Movie) -> u32 fails { image.Error } {
-    if image.gif_next(m.bytes, mut m.reader)? is .Some(shown) { return frame_ms(shown.delay_ms) }
-    m.reader = image.gif_open(m.bytes, limits())?
-    let first = image.gif_next(m.bytes, mut m.reader)?
-    match first {
-        .Some(shown) => frame_ms(shown.delay_ms)
-        .None => fail image.Error.Malformed
+// Return nothing when the file asks for no more plays. The last frame then stays.
+// Blood cannot change a value inside an enum in place. So the reader moves out, and then it moves back.
+pub fn next_frame(mut m: Movie) -> Option<u32> fails { image.Error } {
+    let step: Result<Option<u32>, image.Error> = match move m.frames {
+        .Gif { reader } => {
+            let got = try next_gif(m.bytes, mut reader)
+            m.frames = .Gif { reader: move reader }
+            got
+        }
+        .Webp { reader } => {
+            let got = try slides.webp.next(m.bytes, mut reader)
+            m.frames = .Webp { reader: move reader }
+            got
+        }
     }
+    if step? is .Some(ms) { .Some(frame_ms(ms)) } else { .None }
+}
+
+// Draw the next GIF frame. A GIF starts again after the last frame.
+fn next_gif(bytes: [u8], mut reader: image.GifReader) -> Option<u32> fails { image.Error } {
+    if image.gif_next(bytes, mut reader)? is .Some(shown) { return .Some(shown.delay_ms) }
+    reader = image.gif_open(bytes, limits())?
+    let .Some(first) = image.gif_next(bytes, mut reader)? else { fail image.Error.Malformed }
+    .Some(first.delay_ms)
 }
 
 // Correct a very short frame time. Web browsers also show frames of 10 ms or less for 100 ms.

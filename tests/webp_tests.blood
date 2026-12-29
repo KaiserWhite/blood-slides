@@ -1,0 +1,221 @@
+// Tests for src/webp.blood: the chunk parser, the drawing on the canvas, the repeats and damaged files.
+// The tests make their own small files. tests/webp_check.blood uses real files.
+namespace slides.webp
+
+// ---------------------------------------------------------------- make a file
+
+// Add `count` bits of `value` to a list of bits, the lowest bit first.
+fn put_bits(mut bits: Vec<bool>, value: u64, count: u32) {
+    for i in 0..count { bits.push((value >> i) & 1 == 1) }
+}
+
+// Make lossless WebP data (VP8L) of one color. Each of the five code tables has one symbol,
+// so the pixels need no bits. The color is red, green, blue, alpha.
+fn plain_data(w: u64, h: u64, color: [u8; 4]) -> Vec<u8> {
+    let bits: Vec<bool> = []
+    put_bits(mut bits, 0x2f, 8)
+    put_bits(mut bits, w - 1, 14)
+    put_bits(mut bits, h - 1, 14)
+    put_bits(mut bits, if color[3] < 255 { 1 } else { 0 }, 1)
+    // Three bits for the version, and three bits: no transform, no color cache, no groups.
+    put_bits(mut bits, 0, 6)
+    // The order of the tables is green, red, blue, alpha. The bits 1, 0, 1 mean "one symbol of 8 bits".
+    for c in [1u64, 0, 2, 3] {
+        put_bits(mut bits, 5, 3)
+        put_bits(mut bits, color[c].to_u64(), 8)
+    }
+    // The last table has the symbol 0 with 1 bit: the bits 1, 0, 0, 0.
+    put_bits(mut bits, 1, 4)
+    let out: Vec<u8> = Vec.filled(16, 0u8)
+    for i in 0..bits.len() { if bits[i] { out[i / 8] = out[i / 8] | (1u8 << (i % 8).to_u8()) } }
+    out
+}
+
+// Add a chunk: the name, the size and the content.
+fn put_chunk(mut out: Vec<u8>, name: [u8], content: [u8]) {
+    out.push_bytes(name)
+    out.push_u32_le(content.len().to_u32())
+    out.push_bytes(content)
+    if content.len() % 2 == 1 { out.push(0) }
+}
+
+// Add a frame of one color. `flags`: 1 clears the area later, 2 replaces the pixels without a blend.
+fn put_frame(mut out: Vec<u8>, area: Area, ms: u32, flags: u8, color: [u8; 4]) {
+    let body: Vec<u8> = []
+    for n in [area.x / 2, area.y / 2, area.w - 1, area.h - 1] { body.push_u24_le(n.to_u32()) }
+    body.push_u24_le(ms)
+    body.push(flags)
+    put_chunk(mut body, b"VP8L", plain_data(area.w, area.h, color))
+    put_chunk(mut out, b"ANMF", body)
+}
+
+// Start a file with a transparent canvas of 4 x 2 pixels. `plays` is the number of plays, 0 is "without end".
+fn start_file(plays: u16) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(b"RIFF")
+    out.push_u32_le(0)
+    out.push_bytes(b"WEBP")
+    put_chunk(mut out, b"VP8X", [0x12, 0, 0, 0, 3, 0, 0, 1, 0, 0])
+    let anim: Vec<u8> = [9, 9, 9, 255]
+    anim.push_u16_le(plays)
+    put_chunk(mut out, b"ANIM", anim)
+    out
+}
+
+// Write the size of the file into its start.
+fn finish(mut out: Vec<u8>) { out.put_u32_le(4, (out.len() - 8).to_u32()) }
+
+fn full() -> Area { Area { w: 4, h: 2 } }
+const RED: [u8; 4] = [255, 0, 0, 255]
+const BLUE: [u8; 4] = [0, 0, 255, 255]
+
+// Red on the full canvas, then a small blue frame at 2, 0.
+fn two_frames(plays: u16) -> Vec<u8> {
+    let out = start_file(plays)
+    put_frame(mut out, full(), 40, 0, RED)
+    put_frame(mut out, Area { x: 2, y: 0, w: 1, h: 2 }, 70, 0, BLUE)
+    finish(mut out)
+    out
+}
+
+// Report whether the pixel at `x`, `y` of the canvas has this color.
+fn is_at(r: Reader, x: u64, y: u64, color: [u8; 4]) -> bool {
+    let at = (y * 4 + x) * 4
+    std.bytes.eq(r.canvas.pixels[at..at + 4], color)
+}
+
+// ---------------------------------------------------------------- frames
+
+test "the frames keep the pixels around them, and the file repeats" {
+    let file = two_frames(0)
+    assert is_animated(file)
+    let r = open(file)?
+    for _i in 0..5 {
+        assert next(file, mut r)? == .Some(40)
+        assert is_at(r, 2, 0, RED) && is_at(r, 3, 1, RED)
+        assert next(file, mut r)? == .Some(70)
+        assert is_at(r, 2, 0, BLUE) && is_at(r, 2, 1, BLUE)
+        assert is_at(r, 1, 0, RED) && is_at(r, 3, 1, RED)
+    }
+}
+
+test "a file with two plays stops and keeps its last frame" {
+    let file = two_frames(2)
+    let r = open(file)?
+    for _i in 0..4 { assert next(file, mut r)?.is_some() }
+    for _i in 0..3 {
+        assert next(file, mut r)?.is_none()
+        assert is_at(r, 2, 0, BLUE) && is_at(r, 0, 0, RED)
+    }
+}
+
+test "a movie corrects the frame time and ends after its plays" {
+    let out = start_file(1)
+    put_frame(mut out, full(), 0, 0, RED)
+    finish(mut out)
+    let m = slides.picture.open_movie(move out)?
+    assert slides.picture.next_frame(mut m)? == .Some(100)
+    assert slides.picture.next_frame(mut m)?.is_none()
+}
+
+test "a clear, a replace and a blend" {
+    let half: [u8; 4] = [0, 0, 255, 128]
+    let out = start_file(0)
+    put_frame(mut out, full(), 40, 0, RED)
+    put_frame(mut out, Area { x: 0, y: 0, w: 2, h: 2 }, 40, 1, half)
+    put_frame(mut out, Area { x: 2, y: 0, w: 1, h: 1 }, 40, 2, half)
+    put_frame(mut out, Area { x: 0, y: 0, w: 1, h: 1 }, 40, 0, half)
+    finish(mut out)
+    let r = open(out)?
+    let _ = next(out, mut r)?
+    // Half blue over solid red.
+    let _ = next(out, mut r)?
+    assert is_at(r, 0, 0, [127, 0, 128, 255]) && is_at(r, 2, 0, RED)
+    // The area of the second frame is now transparent. The third frame replaced one red pixel.
+    let _ = next(out, mut r)?
+    assert is_at(r, 0, 0, [0, 0, 0, 0]) && is_at(r, 1, 1, [0, 0, 0, 0])
+    assert is_at(r, 2, 0, half) && is_at(r, 3, 0, RED)
+    // A frame over a transparent pixel keeps its own color.
+    let _ = next(out, mut r)?
+    assert is_at(r, 0, 0, half)
+    // The next play starts with a clean canvas.
+    let _ = next(out, mut r)?
+    assert is_at(r, 0, 0, RED) && is_at(r, 2, 0, RED)
+}
+
+// ---------------------------------------------------------------- damaged files
+
+// Open a file and draw up to 6 frames. A failure is a good result here. A crash is not.
+fn play(file: [u8]) -> u64 fails { image.Error } {
+    let r = open(file)?
+    let count: u64 = 0
+    while count < 6 && next(file, mut r)?.is_some() { count += 1 }
+    count
+}
+
+test "a file that ends too early gives an error" {
+    let file = two_frames(0)
+    assert play(file)? == 6
+    for len in 0..file.len() { assert (try play(file[0..len])).is_err() }
+}
+
+test "a file that ends too early gives an error, also when its size field is correct" {
+    let file = two_frames(1)
+    let r = open(file)?
+    let _ = next(file, mut r)?
+    let first_end = r.at
+    for len in 12..file.len() {
+        let cut = file[0..len].to_vec()
+        finish(mut cut)
+        // A cut between two frames gives a correct file with one frame.
+        assert (try play(cut)).is_err() || len == first_end
+    }
+}
+
+test "a wrong byte at any place does not crash the program" {
+    let file = two_frames(2)
+    let (good, refused) = (0u64, 0u64)
+    for at in 0..file.len() {
+        for value in [0u8, 1, 2, 127, 128, 254, 255] {
+            let bad = file.clone()
+            bad[at] = value
+            if (try play(bad)).is_ok() { good += 1 } else { refused += 1 }
+        }
+    }
+    // Some bytes are colors or times, so the file still plays. Other bytes are sizes or names.
+    assert good > 0 && refused > 0
+}
+
+test "a frame outside the canvas gives an error after the good frames" {
+    let out = start_file(0)
+    put_frame(mut out, full(), 40, 0, RED)
+    put_frame(mut out, Area { x: 4, y: 0, w: 1, h: 1 }, 40, 0, BLUE)
+    finish(mut out)
+    let r = open(out)?
+    assert next(out, mut r)? == .Some(40)
+    let second = try next(out, mut r)
+    assert second is .Err(e) && e == .Malformed
+}
+
+test "a frame with more pixels than its area gives an error" {
+    let out = start_file(0)
+    put_frame(mut out, full(), 40, 0, RED)
+    let body: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0]
+    put_chunk(mut body, b"VP8L", plain_data(8000, 8000, BLUE))
+    put_chunk(mut out, b"ANMF", body)
+    finish(mut out)
+    let r = open(out)?
+    let _ = next(out, mut r)?
+    let second = try next(out, mut r)
+    assert second is .Err(e) && e == .Malformed
+}
+
+test "a still WebP is not animated" {
+    assert !is_animated([]) && !is_animated(b"RIFF")
+    let data: Vec<u8> = []
+    put_chunk(mut data, b"VP8L", plain_data(4, 2, RED))
+    let still = still_file(data, full(), false)
+    assert !is_animated(still)
+    let head = image.inspect(still, slides.picture.limits())?
+    assert head.w == 4 && head.h == 2
+}

@@ -1,0 +1,72 @@
+// A check program that compares the frames of an animated WebP with reference pictures.
+// `npm test` does not run it, because the files are not in the repo. Run it by hand:
+//   node tools/blood.mjs run --release slides.webp_check.main -- <file.webp> <folder with frame0.png to frame7.png>
+// For each frame it prints the time and the largest difference of the color and of the alpha value, from 0 to 255.
+// Without a folder it plays the file 3 times and prints the decode time for one frame, or the error.
+// It writes to the error output, because a window program has no other output.
+namespace slides.webp_check
+
+// The largest differences between two pictures.
+@derive(Copy)
+struct Gap { color: u32 = 0, alpha: u32 = 0 }
+
+fn distance(a: u8, b: u8) -> u32 { std.num.max(a, b).to_u32() - std.num.min(a, b).to_u32() }
+
+// Compare two pictures of the same size. The color of a pixel that is transparent in both does not count.
+fn compare(got: image.Image, want: image.Image) -> Gap {
+    let gap = Gap {}
+    for p in 0..want.pixels.len() / 4 {
+        let i = p * 4
+        gap.alpha = std.num.max(gap.alpha, distance(got.pixels[i + 3], want.pixels[i + 3]))
+        if got.pixels[i + 3] == 0 && want.pixels[i + 3] == 0 { continue }
+        for c in i..i + 3 { gap.color = std.num.max(gap.color, distance(got.pixels[c], want.pixels[c])) }
+    }
+    gap
+}
+
+// Compare 8 frames, in two plays, with the pictures in the folder.
+fn match_frames(bytes: [u8], folder: str) -> bool needs { std.sys.Host } fails { std.sys.IoError, image.Error } {
+    let r = slides.webp.open(bytes)?
+    for i in 0..16u64 {
+        let ms = slides.webp.next(bytes, mut r)? ?? 0
+        let want = image.decode(std.sys.Fs.read("$folder/frame${i % 8}.png")?, slides.picture.limits())?
+        if want.w != r.canvas.w || want.h != r.canvas.h { return false }
+        let gap = compare(r.canvas, want)
+        std.sys.Stdio.eprintln("frame $i: $ms ms, color ${gap.color}, alpha ${gap.alpha}")
+    }
+    true
+}
+
+// Decode the frames of 3 plays without a wait.
+fn time_frames(bytes: [u8]) needs { std.sys.Host } fails { image.Error } {
+    let r = slides.webp.open(bytes)?
+    let count: u64 = 0
+    let start = std.perf.now_ns()
+    while r.played < 3 && slides.webp.next(bytes, mut r)?.is_some() { count += 1 }
+    std.sys.Stdio.eprintln("$count frames, ${(std.perf.now_ns() - start) / count / 1000} microseconds for one frame")
+}
+
+// Run the check that the arguments ask for.
+fn check(args: [str]) -> u8 needs { std.sys.Host } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read(args[0])?
+    if args.len() > 1 { return if match_frames(bytes, args[1])? { 0 } else { 1 } }
+    time_frames(bytes)?
+    0
+}
+
+// Print the text and give the exit code 1.
+fn problem(text: str) -> u8 needs { std.sys.Host } {
+    std.sys.Stdio.eprintln(text)
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() { return 2 }
+        try { check(args)? } catch {
+            std.sys.IoError { .. } => problem("cannot read a file")
+            e => problem("error $e")
+        }
+    }
+}
