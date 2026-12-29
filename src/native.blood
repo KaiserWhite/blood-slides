@@ -22,6 +22,9 @@ pub extern service Win {
     fn file_clip(path: [u8]) -> i32 = "slides_file_clip";
     fn pick(title: [u8], types: [u8], start: [u8], mut out: [u8], mut used: [u32]) -> i32 = "slides_pick";
     fn tell(text: [u8]) = "slides_tell";
+    fn show_begin() -> i32 = "slides_show_begin";
+    fn show_awake(awake: i32) = "slides_show_awake";
+    fn show_end() = "slides_show_end";
 }
 
 // Both groups together. `main` provides them.

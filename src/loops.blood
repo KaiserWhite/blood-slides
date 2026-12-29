@@ -1,0 +1,64 @@
+// The length of an animation: the time from its first frame to its last frame.
+// The slideshow uses it to change the picture at the end of a loop (see `leave_at` in src/show.blood).
+// These functions read only the times in the file. They decode no picture.
+// Every function here is pure. No function reads past the data.
+// Related: src/picture.blood plays the frames. tests/show_tests.blood tests this file.
+namespace slides.loops
+
+// ---------------------------------------------------------------- GIF
+
+// Give the size of a color table in bytes. The flags tell whether the table exists and how many colors it has.
+fn table_bytes(flags: u8) -> u64 {
+    if flags & 0x80 == 0 { return 0 }
+    3 * (2u64 << (flags & 7).to_u64())
+}
+
+// Skip a chain of small blocks. Each block starts with its size. A size of 0 ends the chain.
+fn skip_blocks(data: [u8], start: u64) -> u64 {
+    let at = start
+    while at < data.len() && data[at] != 0 { at += 1 + data[at].to_u64() }
+    at + 1
+}
+
+// Add the times of all frames. A damaged file gives the time of the frames before the damage.
+// A part starts with 0x21 (extension), 0x2C (frame) or 0x3B (end). The extension 0xF9 has the time of the next frame.
+fn gif_ms(data: [u8]) -> u64 {
+    if data.len() < 13 { return 0 }
+    let at = 13 + table_bytes(data[10])
+    let total: u64 = 0
+    let delay: u32 = 0
+    while at + 10 < data.len() {
+        if data[at] == 0x21 {
+            if data[at + 1] == 0xF9 { delay = std.bytes.load_u16_le(data, at + 4).to_u32() * 10 }
+            at = skip_blocks(data, at + 2)
+        } else if data[at] == 0x2C {
+            total += slides.picture.frame_ms(delay).to_u64()
+            delay = 0
+            // The frame has 10 bytes, its own color table, one byte for the decoder, and then its data.
+            at = skip_blocks(data, at + 11 + table_bytes(data[at + 9]))
+        } else {
+            return total
+        }
+    }
+    total
+}
+
+// ---------------------------------------------------------------- animated WebP
+
+// Add the times of all frames. src/webp.blood describes the parts of the file.
+fn webp_ms(data: [u8]) -> u64 fails { image.Error } {
+    let total: u64 = 0
+    let at = slides.webp.FIRST
+    while slides.webp.find_chunk(data, at, b"ANMF")? is .Some(chunk) {
+        if chunk.to - chunk.from < slides.webp.FRAME_HEAD { fail image.Error.Malformed }
+        total += slides.picture.frame_ms(std.bytes.load_u24_le(data, chunk.from + 12)).to_u64()
+        at = chunk.next
+    }
+    total
+}
+
+// Give the time of one loop in nanoseconds. The result is 0 when the time is not known.
+pub fn loop_ns(data: [u8]) -> u64 {
+    let ms = if slides.webp.is_animated(data) { (try webp_ms(data)).ok() ?? 0 } else { gif_ms(data) }
+    ms * 1_000_000
+}

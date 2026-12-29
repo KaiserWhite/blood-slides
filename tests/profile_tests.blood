@@ -1,0 +1,95 @@
+// Tests for src/profile.blood: the color profile that goes to a PNG or WebP copy.
+// tools/edit.py compares real copies with a different picture library.
+namespace slides.profile
+
+// Make a profile of `size` bytes. `colors` is the name of the colors, for example "RGB ".
+fn sample(size: u64, colors: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..size { out.push((i * 7 % 251).to_u8()) }
+    for i in 0..4u64 { out[16 + i] = colors.byte(i) }
+    out
+}
+
+// Make one JPEG part with the bytes of a profile. `n` is the part number and `count` is the number of parts.
+fn jpeg_piece(n: u8, count: u8, data: [u8]) -> Vec<u8> {
+    let size = data.len() + 16
+    let out: Vec<u8> = [0xFF, 0xE2, (size / 256).to_u8(), (size % 256).to_u8()]
+    out.push_bytes(slides.exif.COLOR_START)
+    out.push(n)
+    out.push(count)
+    out.push_bytes(data)
+    out
+}
+
+// A picture of 3 x 2 pixels. The first pixel is transparent when `clear` is true.
+fn small(clear: bool) -> image.Image {
+    let pixels: Vec<u8> = []
+    for i in 0..24u64 { pixels.push(if i % 4 == 3 { 255 } else { (i * 10).to_u8() }) }
+    if clear { pixels[3] = 40 }
+    image.Image { w: 3, h: 2, pixels: move pixels }
+}
+
+test "a JPEG gives its profile, also from parts in a wrong order" {
+    let want = sample(300, "RGB ")
+    let file: Vec<u8> = [0xFF, 0xD8]
+    file.push_bytes(jpeg_piece(2, 2, want[200..300]))
+    let half = file.clone()
+    file.push_bytes(jpeg_piece(1, 2, want[0..200]))
+    file.push_bytes([0xFF, 0xD9])
+    assert profile_of(file) == want
+    // One part of the profile is not there.
+    assert profile_of(half).is_empty()
+    half.clear()
+    half.push_bytes([0xFF, 0xD8])
+    half.push_bytes(jpeg_piece(1, 2, want[0..200]))
+    assert profile_of(half).is_empty()
+}
+
+test "a PNG copy gets the profile and keeps its pixels" {
+    let want = sample(3001, "RGB ")
+    for clear in [false, true] {
+        let made = with_png(image.png_encode(small(clear))?, want)
+        assert profile_of(made) == want
+        assert image.decode(made, slides.picture.limits())?.pixels == small(clear).pixels
+    }
+}
+
+test "a WebP copy gets the profile and keeps its pixels" {
+    // An odd size needs one extra byte in the file.
+    for size in [3000u64, 3001] {
+        for clear in [false, true] {
+            let want = sample(size, "RGB ")
+            let made = with_webp(image.webp_encode(small(clear))?, want, 3, 2)
+            assert made.len() % 2 == 0 && std.bytes.load_u32_le(made, 4).to_u64() == made.len() - 8
+            assert made[20] == (if clear { 0x30u8 } else { 0x20u8 })
+            assert profile_of(made) == want
+            assert image.decode(made, slides.picture.limits())?.pixels == small(clear).pixels
+        }
+    }
+}
+
+test "no profile and a profile for other colors change nothing" {
+    let png = image.png_encode(small(false))?
+    let webp = image.webp_encode(small(true))?
+    assert with_png(png.clone(), []) == png && with_webp(webp.clone(), [], 3, 2) == webp
+    assert profile_of(png).is_empty() && profile_of(webp).is_empty() && profile_of([]).is_empty()
+    assert profile_of(with_png(png.clone(), sample(200, "CMYK"))).is_empty()
+    assert profile_of(with_webp(webp.clone(), sample(200, "GRAY"), 3, 2)).is_empty()
+}
+
+test "a damaged file does not stop the program" {
+    let want = sample(200, "RGB ")
+    let png = with_png(image.png_encode(small(false))?, want)
+    let webp = with_webp(image.webp_encode(small(false))?, want, 3, 2)
+    for file in [png.clone(), webp.clone()] {
+        for size in 0..file.len() {
+            let found = profile_of(file.slice(0, size))
+            assert found.is_empty() || found == want
+        }
+        for i in 0..file.len() {
+            let wrong = file.clone()
+            wrong[i] = 255 - wrong[i]
+            assert profile_of(wrong).len() <= MOST
+        }
+    }
+}

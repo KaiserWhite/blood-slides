@@ -1,0 +1,250 @@
+// The slideshow in the window: its keys, its drawing, the change of the picture, and full screen.
+// This file belongs to the same namespace as src/main.blood, which has `State`, `Media` and the main loop.
+// Related: src/show.blood has the rules (order, time and fade). win/show.c hides the pointer and keeps the PC awake.
+// src/neighbors.blood decodes the next picture on the helper thread.
+// tests/show_tests.blood tests this file. tests/show_check.blood checks the show in the real window.
+//
+// The show holds two pictures at most. In a fade, these are the old one and the new one. Between two fades,
+// these are the open one and the next one. The show draws no text.
+namespace slides.main
+
+// ---------------------------------------------------------------- input
+
+fn cue(c: slides.show.Cue) -> Msg { act(.Show { cue: c }) }
+
+// Report whether the show can start. It needs a picture on the screen.
+fn can_show(s: State) -> bool { !s.picture.is_none() && s.count > 0 && s.want == s.at && !s.edit.open }
+
+// Handle a cue. The main loop starts and stops the show later (`follow_order`).
+fn take_cue(mut s: State, c: slides.show.Cue) {
+    if c == .Start && !can_show(s) { return }
+    slides.show.press(mut s.tour, c, s.at, s.count, std.perf.now_ns())
+}
+
+// Bind the key that starts the show.
+fn bind_show_key(mut v: ui.View<Msg>) { v.key(ui.KeyIn.F { n: 5 }, ui.Mods {}, cue(.Start)) }
+
+// Bind the keys of the running show. All other keys of the program do nothing.
+// win/drop.c and win/show.c stop the repeats of a held Escape, F5 and Space.
+fn bind_tour_keys(mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, cue(.Stop))
+    v.key(ui.KeyIn.F { n: 5 }, ui.Mods {}, cue(.Stop))
+    v.key(.Space, ui.Mods {}, cue(.Pause))
+    v.key(.Left, ui.Mods {}, cue(.Previous))
+    v.key(.Right, ui.Mods {}, cue(.Next))
+}
+
+// A click ends the show. The other pointer events do nothing.
+fn tour_reply(e: ui.InputEvent) -> ui.Reply<Msg> { if e.kind is .Down { .. } { .Send(cue(.Stop)) } else { .Take } }
+
+// ---------------------------------------------------------------- draw
+
+// Start a layer over the whole window. The space at the left and above puts its content at `f`.
+fn layer_box(f: slides.view.Frame) -> ui.Box { ui.Box { h: .Fill, pad: ui.Insets { left: f.x, top: f.y } } }
+
+// Draw one picture. `part` is 1 for a picture that covers everything below it, and less than 1 in a fade.
+fn draw_layer(mut v: ui.View<Msg>, key: str, picture: ui.ImageId, f: slides.view.Frame, part: f32) {
+    v.col(key, layer_box(f)) { mut v =>
+        let look = v.style(ui.Style { opacity: part, transition: .Snap })
+        v.image_styled("picture", ui.Size { w: f.w, h: f.h }, picture, look)
+    }
+}
+
+// Draw the old picture, and make the space around the new picture dark step by step.
+fn draw_leaving(s: State, mut v: ui.View<Msg>) {
+    draw_layer(mut v, "old", s.tour.old, slides.show.place_of(s.tour.old_src, s.stage), 1.0)
+    let edges = slides.show.around(slides.show.place_of(s.src, s.stage), s.stage)
+    for (key, f) in [("above", edges[0]), ("below", edges[1]), ("before", edges[2]), ("after", edges[3])] {
+        if f.w <= 0.0 || f.h <= 0.0 { continue }
+        v.col(key, layer_box(f)) { mut v =>
+            let look = v.style(ui.Style { bg: .Some(stage_color()), opacity: s.tour.mix, transition: .Snap })
+            v.rect("shade", ui.Box { style: look, ..fixed(f.w, f.h) })
+        }
+    }
+}
+
+// Draw the show. src/main.blood calls this in place of the stage and the controls.
+fn draw_tour(s: State, mut v: ui.View<Msg>) {
+    let look = v.style(ui.Style { bg: .Some(stage_color()), clip_children: true })
+    v.stack("show", ui.Box { h: .Fill, style: look }) { mut v =>
+        if !s.tour.old.is_none() { draw_leaving(s, mut v) }
+        draw_layer(mut v, "new", s.picture, slides.show.place_of(s.src, s.stage), s.tour.mix)
+    }
+    v.on_input { move e => tour_reply(e) }
+    bind_tour_keys(mut v)
+}
+
+// ---------------------------------------------------------------- start and end
+
+// Send a message to `update`. The main loop uses this to switch full screen through `pkg/ui`.
+fn tell_window(move msg: Msg, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    let _ = r.send(mut s, ui.app.MAIN, move msg, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) })
+}
+
+// Give the length of the loop of the open animation, or 0 for a still picture.
+fn loop_of(media: Media) -> u64 {
+    if media.movie is .Some(movie) { slides.loops.loop_ns(movie.bytes) } else { 0 }
+}
+
+// Start the show at the open picture. A window in full screen stays as it is.
+fn start_tour(media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost, slides.native.Win } {
+    if !can_show(s) { return }
+    slides.show.begin(mut s.tour, s.at, s.count, std.perf.now_ns())
+    s.tour.loop_ns = loop_of(media)
+    s.held = false
+    s.desk.shown = false
+    s.cam = slides.view.settle(slides.view.Camera {}, s.src, s.stage)
+    s.tour.was_full = slides.native.Win.show_begin() != 0
+    if !s.tour.was_full { tell_window(act(.Full), mut r, mut s) }
+    r.invalidate(ui.app.MAIN)
+    r.wake_now()
+}
+
+// End the show. The window gets its old size and state, and the open picture stays.
+// `known` becomes false, so a pointer that stands still does not show the controls.
+fn stop_tour(mut shelf: Shelf, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost, slides.native.Win } {
+    end_fade(mut shelf, mut r, mut s)
+    let was_full = s.tour.was_full
+    s.tour = slides.show.Tour {}
+    s.desk.known = false
+    if !was_full { tell_window(act(.Full), mut r, mut s) }
+    slides.native.Win.show_end()
+    sync_stage(r, mut s)
+    r.invalidate(ui.app.MAIN)
+    r.wake_now()
+}
+
+// Do the start or the end that the user asked for. The main loop calls this after each turn.
+fn follow_order(mut shelf: Shelf, media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost, slides.native.Win } {
+    let order = std.mem.replace(mut s.tour.order, slides.show.Order.Nothing)
+    match order {
+        .Start => start_tour(media, mut r, mut s)
+        .Stop => stop_tour(mut shelf, mut r, mut s)
+        .Nothing => {}
+    }
+}
+
+// Tell Windows whether the PC can sleep. It can sleep during a pause.
+fn keep_awake(mut s: State) needs { slides.native.Win } {
+    let awake = !s.tour.paused
+    if awake == s.tour.awake { return }
+    s.tour.awake = awake
+    slides.native.Win.show_awake(if awake { 1 } else { 0 })
+}
+
+// ---------------------------------------------------------------- the picture that leaves
+
+// The picture that leaves the screen in a fade. `s` has its place on the graphics card and its next frame time.
+// An animation also has its `movie`, so it moves until the end of the fade.
+pub struct Leaving {
+    s: State = State {}
+    movie: Option<slides.picture.Movie> = .None
+}
+
+// End the fade at once and release the old picture.
+fn end_fade(mut shelf: Shelf, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    if s.tour.fade == 0 { return }
+    clear_picture(mut r, mut shelf.leaving.s)
+    shelf.leaving = Leaving {}
+    slides.show.settle(mut s.tour, std.perf.now_ns())
+    r.invalidate(ui.app.MAIN)
+}
+
+// Show the next frame of the old animation when its time comes. A damaged frame stops the animation.
+fn move_leaving(mut leaving: Leaving, now: u64, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if leaving.s.due_ns == 0 || now < leaving.s.due_ns { return }
+    let held = std.mem.take(mut leaving.movie)
+    let .Some(movie) = move held else { return }
+    leaving.s.tick = true
+    let moved = try refresh_movie(mut movie, false, mut r, mut leaving.s)
+    if moved.is_ok() { leaving.movie = .Some(move movie) }
+}
+
+// Do one step of the fade. An arrow key ends the fade early, so the next picture can load.
+fn step_fade(mut shelf: Shelf, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    let now = std.perf.now_ns()
+    if s.tour.hurry || now >= s.tour.fade + slides.show.FADE_NS { return end_fade(mut shelf, mut r, mut s) }
+    move_leaving(mut shelf.leaving, now, mut r)
+    s.tour.old = shelf.leaving.s.picture
+    s.tour.mix = slides.show.mix_at(s.tour.fade, now)
+    r.invalidate(ui.app.MAIN)
+}
+
+// ---------------------------------------------------------------- the next picture
+
+// Open the file at `path` in `coming` and `fresh`, and put its first picture on the graphics card.
+// The old picture stays on the screen during this time. Give false for a bad file.
+fn open_coming(path: str, move photo: Option<slides.neighbors.Photo>, mut coming: Media, mut fresh: State, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { std.sys.Fs, ui.WindowHost, slides.native.Codec } {
+    coming = match move photo {
+        .Some(ready) if ready.eighths != 0 => open_photo(move ready, mut fresh)
+        _ => open_media(path, mut fresh)
+    }
+    place_picture(mut fresh)
+    let good = try { refresh(mut coming, mut r, mut fresh)?; !fresh.picture.is_none() } catch {
+        std.sys.IoError { .. } | image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => false
+    }
+    if !good { clear_picture(mut r, mut fresh) }
+    good
+}
+
+// Make the next file the open file and start the fade. The state of the show and of the controls stays.
+fn change_file(mut shelf: Shelf, path: str, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Codec } {
+    let (coming, fresh) = (Media {}, State { stage: s.stage })
+    let photo = slides.neighbors.pick(mut shelf.near, path)
+    r.wake_now()
+    if !open_coming(path, move photo, mut coming, mut fresh, mut r) { return slides.show.reject(mut s.tour, s.at, s.count) }
+    fresh.tour = std.mem.replace(mut s.tour, slides.show.Tour {})
+    fresh.desk = std.mem.replace(mut s.desk, slides.controls.Desk {})
+    fresh.tour.old = s.picture
+    fresh.tour.old_src = s.src
+    fresh.tour.loop_ns = loop_of(coming)
+    shelf.leaving = Leaving { s: std.mem.replace(mut s, move fresh), movie: std.mem.take(mut media.movie) }
+    media = move coming
+    shelf.folder.at = s.tour.goal
+    place_in(shelf.folder, mut s)
+    slides.show.changed(mut s.tour, s.at, s.count, std.perf.now_ns())
+}
+
+// Give the time to leave the open picture. An animation without a next frame is at its end.
+fn leave_time(s: State) -> u64 {
+    slides.show.leave_at(s.tour.since, if s.due_ns == 0 { 0 } else { s.born_ns }, s.tour.loop_ns)
+}
+
+// No other file can be shown. The open file stays, but the show ends when this file is gone too.
+fn check_alone(mut shelf: Shelf, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Win } {
+    let found = try std.sys.Fs.exists(slides.folder.path_at(shelf.folder, s.at))
+    if !(found is .Ok(there) && there) { stop_tour(mut shelf, mut r, mut s) }
+}
+
+// Decode the next file in advance and show it at the correct time. Skip a bad file.
+fn bring_next(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    let path = slides.folder.path_at(shelf.folder, s.tour.goal)
+    slides.neighbors.aim(mut shelf.near, [path.clone()], s.stage, jobs, done)
+    let found = slides.neighbors.look_at(shelf.near, path)
+    s.tour.loading = found == .Waiting
+    if found == .Bad {
+        slides.show.reject(mut s.tour, s.at, s.count)
+        r.wake_now()
+    }
+    if found == .Good && slides.show.is_time(s.tour, leave_time(s), std.perf.now_ns()) {
+        change_file(mut shelf, path, mut media, mut r, mut s)
+    }
+    if s.tour.alone { check_alone(mut shelf, mut r, mut s) }
+}
+
+// Do the work of the show between two turns. src/main.blood calls this in place of the decode of the two neighbors.
+fn run_tour(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Native } {
+    keep_awake(mut s)
+    if s.stage.w <= 0.0 || s.stage.h <= 0.0 { return }
+    if s.tour.fade != 0 { step_fade(mut shelf, mut r, mut s) }
+    if s.tour.fade == 0 && !s.tour.alone { return bring_next(mut shelf, jobs, done, mut media, mut r, mut s) }
+    s.tour.loading = false
+    slides.neighbors.aim(mut shelf.near, [], s.stage, jobs, done)
+}
+
+// Set the timer for the next step of the show. A window without a size needs no timer.
+fn set_tour_timer(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    if s.stage.w <= 0.0 || s.stage.h <= 0.0 { return }
+    let wake = slides.show.wake_at(s.tour, leave_time(s), std.perf.now_ns())
+    if wake != 0 { sh.at("show", wake, act(.Tock)) }
+}

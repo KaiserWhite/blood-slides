@@ -1,0 +1,125 @@
+// The color profile of a PNG or WebP copy: take it from the original, and put it in the new file.
+// A color profile tells a program how the colors of a photo look. Without it, the colors can look weak or too strong.
+// The `image` package writes no profile. So this file adds one part to the bytes of the new file.
+// Every function here is pure. No function reads past the data.
+// Related: src/exif.blood does this for a JPEG copy. src/export.blood calls this file. tests/profile_tests.blood tests it.
+namespace slides.profile
+
+// The largest profile to copy. A normal profile has less than 1 MB.
+const MOST: u64 = 4_194_304
+
+// ---------------------------------------------------------------- find the profile in a JPEG
+
+// Find part number `n` of the profile. A long profile has many parts, and their order in the file is free.
+// The profile data starts at byte 14, behind the name (12 bytes), the part number and the count of parts.
+fn jpeg_part(data: [u8], n: u64) -> Option<slides.orient.Part> {
+    let at: u64 = 2
+    while slides.orient.part_at(data, at) is .Some(part) {
+        let body = data[part.from..part.to]
+        let named = part.kind == 0xE2 && slides.orient.has_bytes(body, 0, slides.exif.COLOR_START)
+        if named && body.len() >= 14 && body[12].to_u64() == n { return .Some(part) }
+        at = part.to
+    }
+    .None
+}
+
+// Join the parts of the profile. A profile without one of its parts is damaged, so the result is empty.
+fn in_jpeg(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let .Some(first) = jpeg_part(data, 1) else { return out }
+    for n in 1..=data[first.from + 13].to_u64() {
+        let .Some(part) = jpeg_part(data, n) else { return [] }
+        out.push_bytes(data[part.from + 14..part.to])
+    }
+    out
+}
+
+// ---------------------------------------------------------------- find the profile in a PNG
+
+const PNG_START: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 13, 10, 26, 10]
+// The first part (IHDR) has the size of the picture. It always ends at this place.
+const PNG_HEAD: u64 = 33
+
+// Read an iCCP part: a name, a zero, the number of the method (0), and the packed profile.
+fn unpacked(body: [u8]) -> Vec<u8> {
+    for i in 0..std.num.min(body.len(), 80) {
+        if body[i] != 0 { continue }
+        if !slides.orient.has_bytes(body, i + 1, [0]) { return [] }
+        let options = std.compress.deflate.Options { max_out: MOST }
+        return (try std.compress.deflate.inflate_zlib(body[i + 2..body.len()], options)).ok() ?? []
+    }
+    []
+}
+
+// Look at each part before the pixels (IDAT). A part has a length, a name, its content and a check number.
+fn in_png(data: [u8]) -> Vec<u8> {
+    let at = PNG_HEAD
+    while at + 12 <= data.len() && !slides.orient.has_bytes(data, at + 4, b"IDAT") {
+        let size = slides.orient.number_at(data, at, 4, false)
+        if size > data.len() - at - 12 { return [] }
+        if slides.orient.has_bytes(data, at + 4, b"iCCP") { return unpacked(data[at + 8..at + 8 + size]) }
+        at += 12 + size
+    }
+    []
+}
+
+// ---------------------------------------------------------------- find the profile in any file
+
+fn in_webp(data: [u8]) -> Vec<u8> {
+    let found = (try slides.webp.find_chunk(data, slides.webp.FIRST, b"ICCP")).ok() ?? .None
+    if found is .Some(chunk) { std.slice.to_vec(data[chunk.from..chunk.to]) } else { [] }
+}
+
+fn in_any(data: [u8]) -> Vec<u8> {
+    if slides.orient.has_bytes(data, 0, [0xFF, 0xD8]) { return in_jpeg(data) }
+    if slides.orient.has_bytes(data, 0, PNG_START) { return in_png(data) }
+    if slides.orient.has_bytes(data, 8, b"WEBP") { return in_webp(data) }
+    []
+}
+
+// Give the color profile of a JPEG, PNG or WebP file, or nothing. The copy has red, green and blue.
+// So a profile for print colors (CMYK) or for gray would be wrong. Byte 16 starts the name of the colors.
+pub fn profile_of(data: [u8]) -> Vec<u8> {
+    let found = in_any(data)
+    if found.len() <= MOST && slides.orient.has_bytes(found, 16, b"RGB ") { found } else { [] }
+}
+
+// ---------------------------------------------------------------- put the profile in the copy
+
+// Write a number of 4 bytes with the large byte first, as PNG wants it.
+fn push_number(mut out: Vec<u8>, value: u32) { for shift in [24u32, 16, 8, 0] { out.push(((value >> shift) & 255).to_u8()) } }
+
+// Put the profile in a new PNG, behind its first part. The check number covers the name and the content of the part.
+pub fn with_png(move png: Vec<u8>, profile: [u8]) -> Vec<u8> {
+    if profile.is_empty() || png.len() < PNG_HEAD { return png }
+    let body: Vec<u8> = []
+    body.push_bytes(b"iCCPICC profile\x00\x00")
+    body.push_bytes(std.compress.deflate.deflate_zlib(profile))
+    let out: Vec<u8> = Vec.with_capacity(png.len() + body.len() + 8)
+    out.push_bytes(png[0..PNG_HEAD])
+    push_number(mut out, (body.len() - 4).to_u32())
+    out.push_bytes(body)
+    push_number(mut out, std.hash.crc32(body))
+    out.push_bytes(png[PNG_HEAD..png.len()])
+    out
+}
+
+// The flag for a profile in the VP8X part of a WebP file, and the place of the flags.
+const HAS_PROFILE: u8 = 0x20
+const FLAGS_AT: u64 = 20
+
+// Put the profile in a new WebP of `w` x `h` pixels. The new file has one part with pixels only.
+// A file with a profile also needs the VP8X part, and `still_file` in src/webp.blood writes it.
+pub fn with_webp(move webp: Vec<u8>, profile: [u8], w: u32, h: u32) -> Vec<u8> {
+    if profile.is_empty() || webp.len() <= slides.webp.FIRST { return webp }
+    let pixels = webp[slides.webp.FIRST..webp.len()]
+    let parts: Vec<u8> = Vec.with_capacity(profile.len() + pixels.len() + 9)
+    parts.push_bytes(b"ICCP")
+    parts.push_u32_le(profile.len().to_u32())
+    parts.push_bytes(profile)
+    if profile.len() % 2 == 1 { parts.push(0) }
+    parts.push_bytes(pixels)
+    let out = slides.webp.still_file(parts, slides.webp.Area { w: w.to_u64(), h: h.to_u64() }, slides.webp.has_alpha(pixels))
+    out[FLAGS_AT] = out[FLAGS_AT] | HAS_PROFILE
+    out
+}

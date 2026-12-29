@@ -245,6 +245,10 @@ fn camera_files(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides
         fill_in("percent", "Percent", "50", mut b, q, mut r)
         save(name, copy, mut b, q, mut r)
     }
+    // Windows gives the color profile of this file, and the program puts it in a WebP.
+    edit("camera.tif", mut b, q, mut r)
+    click("formats", "WebP", "", mut b, q, mut r)
+    save("camera.tif", "camera (edited).webp", mut b, q, mut r)
     open("moving.gif", mut b, q, mut r)
     send(ui.engine.EV_TEXT, 0, 0, 0x65, mut r)
     spin(200, mut b, q, mut r)

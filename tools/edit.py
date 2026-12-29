@@ -81,7 +81,7 @@ def make_files():
     scene(size).save(FILES / "photo.jpg", quality=92, exif=photo_data(*size, 6), icc_profile=profile)
     clear = scene((600, 400)).convert("RGBA")
     clear.putalpha(Image.radial_gradient("L").resize((600, 400)))
-    clear.save(FILES / "clear.png")
+    clear.save(FILES / "clear.png", icc_profile=profile)
     clear.save(FILES / "lost.png")
     scene((1200, 800)).save(FILES / "camera.tif", tiffinfo=tiff_tables(1200, 800), icc_profile=profile)
     shutil.copy(ASSETS / "sample.heic", FILES / "camera.heic")
@@ -179,6 +179,13 @@ def data_problems(path, size):
     return bad + ([] if profile else ["no color profile"])
 
 
+def profile_problems(copy, original):
+    """Check that a PNG or WebP copy has the same color profile as its original."""
+    with Image.open(FILES / original) as img:
+        want = img.info.get("icc_profile")
+    return [] if want and copy.info.get("icc_profile") == want else ["different color profile"]
+
+
 def compare(line):
     """Compare one copy with the result of Pillow. Return the number of problems."""
     original, name, numbers = line.split("|")
@@ -200,6 +207,9 @@ def compare(line):
             text += f", limit {limit:.2f}"
         if mean > limit:
             bad.append("different content")
+    if copy.format in ("PNG", "WEBP"):
+        bad += profile_problems(copy, original)
+        text += f", profile of {len(copy.info.get('icc_profile') or b'')} bytes"
     if copy.format == "JPEG" and original in ("photo.jpg", "camera.tif"):
         bad += data_problems(FILES / name, (w, h))
     if copy.format == "JPEG" and original in ("camera.heic", "raw.dng"):

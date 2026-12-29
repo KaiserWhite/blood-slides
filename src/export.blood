@@ -1,6 +1,7 @@
 // Make the edited copy: read the original, turn, crop, resize, encode, and write a new file.
 // The work runs on its own thread, so the window stays alive. src/tools.blood starts the thread.
-// Related: src/edit.blood has the settings. src/exif.blood keeps the photo data. tests/export_tests.blood tests this file.
+// Related: src/edit.blood has the settings. src/exif.blood keeps the photo data of a JPEG copy.
+// src/profile.blood keeps the color profile of a PNG or WebP copy. tests/export_tests.blood tests this file.
 namespace slides.export
 
 // ---------------------------------------------------------------- the order
@@ -80,11 +81,30 @@ fn encode(picture: image.Image, o: Order) -> Vec<u8> fails { image.Error } {
     }
 }
 
-// Get the photo data for a JPEG copy. `bytes` is the original file, or empty when Windows reads the file.
+// Choose the data that the copy keeps. A JPEG keeps the EXIF data and the color profile, as parts of a JPEG file.
+// A PNG and a WebP keep the color profile only. A BMP keeps nothing.
+fn kept_data(o: Order, file: [u8]) -> Vec<u8> {
+    match o.format {
+        .Jpeg => slides.exif.parts_of(file, o.w, o.h)
+        .Png | .Webp => slides.profile.profile_of(file)
+        .Bmp => []
+    }
+}
+
+// Put the kept data in the new file.
+fn with_data(move made: Vec<u8>, data: [u8], o: Order) -> Vec<u8> {
+    match o.format {
+        .Jpeg => slides.exif.with_parts(move made, data)
+        .Png => slides.profile.with_png(move made, data)
+        .Webp => slides.profile.with_webp(move made, data, o.w, o.h)
+        .Bmp => made
+    }
+}
+
+// Get the data for the copy. `bytes` is the original file, or empty when Windows reads the file.
+// Windows gives the data of such a file as a very small JPEG.
 fn photo_data(o: Order, bytes: [u8]) -> Vec<u8> needs { slides.native.Codec } {
-    if o.format != .Jpeg { return [] }
-    if !o.head.wic { return slides.exif.parts_of(bytes, o.w, o.h) }
-    slides.exif.parts_of(slides.native.photo_data(o.path), o.w, o.h)
+    if o.head.wic { kept_data(o, slides.native.photo_data(o.path)) } else { kept_data(o, bytes) }
 }
 
 // The original at full size, and its photo data. The pixels keep their transparency.
@@ -102,7 +122,7 @@ fn make_copy(o: Order) -> Vec<u8> needs { std.sys.Fs, slides.native.Codec } fail
     let from = read_original(o)?
     let parts = std.mem.take(mut from.parts)
     let picture = on_paper(shape_picture(move from.picture, o)?, o.format)?
-    slides.exif.with_parts(encode(picture, o)?, parts)
+    with_data(encode(picture, o)?, parts, o)
 }
 
 // ---------------------------------------------------------------- new file

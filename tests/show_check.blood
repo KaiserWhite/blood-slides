@@ -1,0 +1,227 @@
+// A check program for the slideshow. It opens the real window, starts the show and looks at the pictures of the window.
+// tools/show.py makes the test files, builds and starts this program, and then checks blood-slides.exe itself:
+//   uvx --with pillow python tools/show.py
+// `npm test` does not run it, because it needs a screen. It needs about 45 seconds.
+//
+// The folder `show` has these files: 1 a wide red picture, 2 a high green picture, 3 a damaged file,
+// 4 a blue photo with an EXIF turn, 5 a GIF with a loop of 2.1 seconds. The folder `lone` has one good file and two bad files.
+namespace slides.show_check
+
+// ---------------------------------------------------------------- the program under test
+
+// The state of the program, the number of wrong results, and the time of the last change of the picture.
+struct Bench {
+    s: slides.main.State = slides.main.State {}
+    media: slides.main.Media = slides.main.Media {}
+    shelf: slides.main.Shelf = slides.main.Shelf {}
+    root: str
+    bad: u64 = 0
+    last: u64 = 0
+}
+
+// The queues of the helper thread (see src/main.blood, `show`).
+struct Lines {
+    jobs: std.sync.Channel<slides.neighbors.Job>
+    done: std.sync.Channel<slides.neighbors.Photo>
+}
+
+// Run one turn of the main loop.
+fn step(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    slides.main.prepare(mut b.shelf, q.jobs, q.done, mut b.media, mut r, mut b.s)
+    r.wake_now()
+    let _ = slides.main.turn(mut r, mut b.s)
+    std.sys.Clock.sleep(std.time.Duration { ns: 4_000_000 })
+}
+
+// Run the main loop for `ms` milliseconds.
+fn spin(ms: u64, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let end = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < end { step(mut b, q, mut r) }
+}
+
+// Send a key and run the main loop for a short time.
+fn press(key: i32, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(ui.engine.EV_KEY, 0, key, 0) }
+    spin(40, mut b, q, mut r)
+}
+
+// ---------------------------------------------------------------- results
+
+fn say(text: str) needs { std.sys.Host } { std.sys.Stdio.eprintln(text) }
+
+fn judge(name: str, good: bool, mut b: Bench) needs { std.sys.Host } {
+    if !good { b.bad += 1 }
+    let t = b.s.tour
+    say("${if good { "ok  " } else { "BAD " }} $name: '${b.s.title}', show ${t.on}, mix ${t.mix}, paused ${t.paused}, stage ${b.s.stage.w} x ${b.s.stage.h}")
+}
+
+// Save the window to a file, and read one pixel of it. The place is a part of the window, from 0 to 1.
+fn shoot(name: str, b: Bench, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) -> image.Image needs { std.sys.Host, ui.WindowHost } fails { std.sys.IoError, image.Error } {
+    let path = "${b.root}\\shots\\$name.png"
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot(path) }
+    image.decode(std.sys.Fs.read(path)?, slides.picture.limits())?
+}
+
+fn color_at(shot: image.Image, x: f32, y: f32) -> (u32, u32, u32) {
+    let at = ((shot.h.to_f32() * y).to_u64() * shot.w.to_u64() + (shot.w.to_f32() * x).to_u64()) * 4
+    (shot.pixels[at].to_u32(), shot.pixels[at + 1].to_u32(), shot.pixels[at + 2].to_u32())
+}
+
+// ---------------------------------------------------------------- steps
+
+fn open(name: str, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    slides.main.open_path("${b.root}\\$name", mut b.shelf, q.jobs, q.done, mut b.media, mut r, mut b.s)
+    spin(400, mut b, q, mut r)
+}
+
+// Wait for the next picture, and check its place in the list and the time since the last change.
+// `from` and `to` are the limits of the time in milliseconds.
+fn await_change(at: u64, from: u64, to: u64, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let old = b.s.at
+    let limit = std.perf.now_ns() + 10_000_000_000
+    while b.s.at == old && std.perf.now_ns() < limit { step(mut b, q, mut r) }
+    let ms = (std.perf.now_ns() - b.last) / 1_000_000
+    b.last = std.perf.now_ns()
+    judge("change to file ${at + 1} after $ms ms", b.s.at == at && ms >= from && ms <= to, mut b)
+}
+
+// Report whether a color part is between nothing and full. Such a part belongs to a fade.
+fn is_part(value: u32) -> bool { value > 60 && value < 240 }
+
+// The middle of the fade from the wide red picture to the high green picture.
+// The middle of the window has both. The left side has only the red picture, and it is darker there.
+fn look_at_fade(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } fails { std.sys.IoError, image.Error } {
+    while b.s.tour.mix < 0.4 { step(mut b, q, mut r) }
+    step(mut b, q, mut r)
+    let shot = shoot("fade", b, mut r)?
+    let (red, green, blue) = color_at(shot, 0.5, 0.5)
+    let (side, _, _) = color_at(shot, 0.05, 0.5)
+    let (top, over, _) = color_at(shot, 0.5, 0.05)
+    say("     middle $red $green $blue, left side $side, above the wide picture $top $over")
+    judge("the middle has both pictures", is_part(red) && is_part(green), mut b)
+    judge("one side has the old picture, the top has the new one", is_part(side) && is_part(over) && top < 60, mut b)
+    look_after_fade(mut b, q, mut r)?
+}
+
+// After the fade, only the high green picture stays.
+fn look_after_fade(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } fails { std.sys.IoError, image.Error } {
+    spin(900, mut b, q, mut r)
+    let after = shoot("after", b, mut r)?
+    let (r2, g2, _) = color_at(after, 0.5, 0.5)
+    let (s2, _, _) = color_at(after, 0.05, 0.5)
+    judge("only the new picture stays ($r2 $g2, left side $s2)", r2 < 20 && g2 > 240 && s2 < 30 && b.s.tour.old.is_none(), mut b)
+}
+
+// The show from the first file to the GIF and back to the first file.
+fn walk(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } fails { std.sys.IoError, image.Error } {
+    open("show\\1.png", mut b, q, mut r)
+    let before = b.s.stage
+    b.last = std.perf.now_ns()
+    press(ui.engine.HOST_KEY_F5, mut b, q, mut r)
+    spin(200, mut b, q, mut r)
+    judge("F5 starts the show in full screen", b.s.tour.on && b.s.stage.w > before.w && b.s.stage.h > before.h && b.s.at == 0, mut b)
+    await_change(1, 4900, 5400, mut b, q, mut r)
+    look_at_fade(mut b, q, mut r)?
+    await_change(3, 5800, 6400, mut b, q, mut r)
+    spin(1100, mut b, q, mut r)
+    let shot = shoot("turned", b, mut r)?
+    let (_, _, blue) = color_at(shot, 0.5, 0.05)
+    judge("the photo with an EXIF turn is upright ($blue)", b.s.src.h > b.s.src.w && blue > 200, mut b)
+    await_change(4, 5800, 6400, mut b, q, mut r)
+    judge("at most two pictures", b.shelf.near.held.len() + b.shelf.near.asked.len() == 0, mut b)
+    // The fade needs 1 second and the picture stays 5 seconds. The loop of 2.1 seconds then ends after 6.3 seconds.
+    await_change(0, 6200, 6700, mut b, q, mut r)
+    pause(mut b, q, mut r)
+    press(ui.engine.HOST_KEY_ESCAPE, mut b, q, mut r)
+    spin(500, mut b, q, mut r)
+    judge("Escape ends the show", !b.s.tour.on && b.s.stage == before && !b.s.picture.is_none() && b.s.at == 0, mut b)
+}
+
+// Pause during a fade. The keys for files and for the edit panel must do nothing. Then use the arrow keys.
+fn pause(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    press(ui.engine.HOST_KEY_SPACE, mut b, q, mut r)
+    spin(7000, mut b, q, mut r)
+    judge("a pause stops the show", b.s.tour.paused && b.s.at == 0 && b.s.tour.mix == 1.0, mut b)
+    // This loop never serves a wish, so a wrong result deletes nothing.
+    for key in [ui.engine.HOST_KEY_DELETE, ui.engine.HOST_KEY_F7, ui.engine.HOST_KEY_F8] { press(key, mut b, q, mut r) }
+    // 0x65 is the letter `e`, the key of the edit panel.
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(ui.engine.EV_TEXT, 0, 0, 0x65) }
+    spin(100, mut b, q, mut r)
+    judge("Delete, F7, F8 and E do nothing", b.s.wish == .Nothing && !b.s.edit.open && b.s.tour.on && b.s.at == 0, mut b)
+    arrows(mut b, q, mut r)
+}
+
+// Step back and forward with the arrow keys during the pause, and go on.
+fn arrows(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    b.last = std.perf.now_ns()
+    press(ui.engine.HOST_KEY_LEFT, mut b, q, mut r)
+    if b.s.at == 0 { await_change(4, 0, 300, mut b, q, mut r) }
+    judge("Left goes back to the last file with a fade", b.s.at == 4 && b.s.tour.mix < 1.0 && b.s.tour.paused, mut b)
+    b.last = std.perf.now_ns()
+    press(ui.engine.HOST_KEY_LEFT, mut b, q, mut r)
+    if b.s.at == 4 { await_change(3, 0, 300, mut b, q, mut r) }
+    // Two quick steps to the right: from file 4 to file 5, and then to file 1.
+    press(ui.engine.HOST_KEY_RIGHT, mut b, q, mut r)
+    press(ui.engine.HOST_KEY_RIGHT, mut b, q, mut r)
+    spin(1500, mut b, q, mut r)
+    judge("two steps to the right", b.s.at == 0 && b.s.tour.paused, mut b)
+    press(ui.engine.HOST_KEY_SPACE, mut b, q, mut r)
+    judge("Space goes on", !b.s.tour.paused, mut b)
+}
+
+// The two other files are damaged. The good file stays. When it is gone too, the show ends.
+fn alone(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } fails { std.sys.IoError } {
+    open("lone\\good.png", mut b, q, mut r)
+    press(ui.engine.HOST_KEY_F5, mut b, q, mut r)
+    spin(500, mut b, q, mut r)
+    judge("one good file stays", b.s.tour.on && b.s.tour.alone && !b.s.picture.is_none(), mut b)
+    std.sys.Fs.remove("${b.root}\\lone\\good.png")?
+    press(ui.engine.HOST_KEY_RIGHT, mut b, q, mut r)
+    spin(500, mut b, q, mut r)
+    judge("no file can be shown, so the show ends", !b.s.tour.on, mut b)
+}
+
+// ---------------------------------------------------------------- start
+
+fn steps(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, ui.WindowHost, slides.native.Native } {
+    let run = try {
+        walk(mut b, q, mut r)?
+        alone(mut b, q, mut r)?
+        true
+    } catch {
+        std.sys.IoError { path, .. } => { say("cannot use $path"); false }
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { say("cannot read a picture of the window"); false }
+    }
+    if !run { b.bad += 1 }
+}
+
+// Open an empty window, start the helper thread and run the steps.
+fn run(root: str) -> u64 needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    let b = Bench { root: root.clone() }
+    let r = ui.app.Runner.open<ui.app.Main, slides.main.Msg>()
+    defer r.close()
+    r.wake_now()
+    let _ = slides.main.turn(mut r, mut b.s)
+    slides.main.sync_stage(r, mut b.s)
+    let _ = slides.native.Win.drop_accept()
+    let q = Lines { jobs: std.sync.Channel.unbounded(), done: std.sync.Channel.unbounded() }
+    scope {
+        let helper = fork { slides.neighbors.work(q.jobs, q.done) }
+        steps(mut b, q, mut r)
+        slides.neighbors.stop(q.jobs)
+        helper.join_ok()
+    }
+    q.jobs.release()
+    q.done.release()
+    b.bad
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, slides.native.Native } {
+        let args = std.os.args()
+        if args.is_empty() { return 2 }
+        let bad = run(args[0])
+        say("wrong results: $bad")
+        if bad == 0 { 0 } else { 1 }
+    }
+}

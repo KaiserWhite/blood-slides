@@ -103,10 +103,12 @@ fn change_look(mut s: State, look: Look) {
 
 // The files around the open file: the list of the folder and the photos that are decoded in advance.
 // `goal` is the last folder for a copy or a move (see src/actions.blood).
+// `leaving` is the picture that leaves in a fade of the slideshow (see src/slideshow.blood).
 pub struct Shelf {
     goal: str = ""
     folder: slides.folder.Folder = slides.folder.Folder {}
     near: slides.neighbors.Near = slides.neighbors.Near {}
+    leaving: Leaving = Leaving {}
 }
 
 // Store the place in the folder and the window title. The film strip moves to the open file.

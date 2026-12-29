@@ -90,4 +90,21 @@ int32_t slides_file_clip(const uint8_t *path, size_t len);
 // Show a message with an OK button.
 void slides_tell(const uint8_t *text, size_t len);
 
+// ---------------------------------------------------------------- show.c (slideshow)
+
+// Prepare the window for the show: remember its place, and hide the pointer after 1 second without movement.
+// Return 1 when the window is already in full screen. Call this before the change to full screen.
+int32_t slides_show_begin(void);
+
+// Keep the PC and the screen awake (1), or let them sleep (0).
+void slides_show_awake(int32_t awake);
+
+// End the show: the PC can sleep, the pointer shows, and the window gets its old place.
+// Call this after the change back from full screen.
+void slides_show_end(void);
+
+// Look at a message of the window during the show. Return 1 when `pkg/ui` must not get it.
+// Only win/drop.c calls this function.
+int32_t slides_show_message(void *window, uint32_t message, uintptr_t wp, intptr_t lp);
+
 #endif

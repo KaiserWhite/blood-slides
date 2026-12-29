@@ -95,7 +95,7 @@ pub fn decode_file(path: str, head: Header, eighths: u32) -> image.Image needs {
 
 // A decoded picture. `pixels` have the direction of the file, before any turn.
 // `eighths` is the decode size. It is 0 for a file that the helper does not decode: a movie or a
-// damaged file. The main thread opens such a file itself and shows the message.
+// damaged file. The main thread opens such a file itself and shows the message. `head.moving` marks a movie.
 pub struct Photo {
     pub path: str
     pub head: Header = Header {}
@@ -119,7 +119,7 @@ pub fn fit_eighths(head: Header, stage: slides.view.Stage) -> u32 {
 fn load(job: Job) -> Photo needs { std.sys.Fs, slides.native.Codec } fails { std.sys.IoError, image.Error } {
     let bytes = read_picture(job.path)?
     let head = read_header(job.path, bytes)?
-    if head.moving { return Photo { path: job.path.clone() } }
+    if head.moving { return Photo { path: job.path.clone(), head } }
     let eighths = fit_eighths(head, job.stage)
     Photo { path: job.path.clone(), head, eighths, pixels: decode_bytes(job.path, bytes, head, eighths)? }
 }
@@ -217,12 +217,15 @@ fn is_good(photo: Photo, stage: slides.view.Stage) -> bool {
     photo.eighths == 0 || photo.eighths == fit_eighths(photo.head, stage)
 }
 
-// Keep the two neighbors of the open file and release all other photos. Ask the helper for a
-// neighbor that is missing. The main loop calls this after each turn, so it must be fast.
+// Keep the two neighbors of the open file. The main loop calls this after each turn, so it must be fast.
 pub fn follow(mut near: Near, folder: slides.folder.Folder, stage: slides.view.Stage, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Photo>) {
+    keep_only(mut near, around(folder), stage, jobs, done)
+}
+
+// Keep the photos of the files in `wanted` and release all other photos. Ask the helper for a photo that is missing.
+fn keep_only(mut near: Near, wanted: Vec<str>, stage: slides.view.Stage, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Photo>) {
     if stage.w <= 0.0 || stage.h <= 0.0 { return }
     collect(mut near, done)
-    let wanted = around(folder)
     near.held.retain { photo => wanted.contains(photo.path) && is_good(photo, stage) }
     for path in wanted {
         let known = near.asked.contains(path) || near.held.any { photo => photo.path == path }
@@ -230,4 +233,25 @@ pub fn follow(mut near: Near, folder: slides.folder.Folder, stage: slides.view.S
         near.asked.push(path.clone())
         let _ = jobs.send(Job { path: path.clone(), stage })
     }
+}
+
+// ---------------------------------------------------------------- the slideshow
+
+// Keep only the photos of the files in `wanted`, and forget the requests that did not start.
+// So quick arrow keys in the slideshow do not make a long list of work. src/slideshow.blood calls this.
+pub fn aim(mut near: Near, wanted: Vec<str>, stage: slides.view.Stage, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Photo>) {
+    withdraw(mut near, jobs)
+    keep_only(mut near, wanted, stage, jobs, done)
+}
+
+// What the program knows about a file that it wants: the helper still works on it, it is bad, or it can be shown.
+@derive(Copy, Eq, Show)
+pub enum Found { Waiting, Bad, Good }
+
+// Look for a file in the held photos. A movie has no pixels here, but it can be shown.
+pub fn look_at(near: Near, path: str) -> Found {
+    for photo in near.held {
+        if photo.path == path { return if photo.eighths != 0 || photo.head.moving { .Good } else { .Bad } }
+    }
+    .Waiting
 }

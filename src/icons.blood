@@ -76,6 +76,9 @@ pub fn full(mut c: ui.canvas.Ctx, p: Pen) {
     path(mut c, p, [3.5, 20.5, 10.0, 14.0])
 }
 
+// A triangle that points to the right: start the slideshow.
+pub fn play(mut c: ui.canvas.Ctx, p: Pen) { path(mut c, p, [7.0, 4.0, 19.5, 12.0, 7.0, 20.0, 7.0, 4.0]) }
+
 // Two corners that cross: the sign for crop. It opens the edit panel.
 pub fn edit(mut c: ui.canvas.Ctx, p: Pen) {
     path(mut c, p, [6.0, 2.0, 6.0, 18.0, 22.0, 18.0])

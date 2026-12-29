@@ -81,7 +81,7 @@ fn has_alpha(data: [u8]) -> bool {
     std.bytes.eq(data[0..4], b"VP8L") && data[12] & 0x10 != 0
 }
 
-// Make a still WebP file from the picture data of one frame.
+// Make a still WebP file from the picture data of one frame. src/profile.blood also uses this for an edited copy.
 // The VP8X chunk has the size of the frame. The `image` package refuses data with a different size,
 // so a damaged frame cannot ask for more memory than its area needs.
 fn still_file(data: [u8], area: Area, alpha: bool) -> Vec<u8> {

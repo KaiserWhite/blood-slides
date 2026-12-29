@@ -1,0 +1,214 @@
+// Tests for src/show.blood, src/loops.blood and src/slideshow.blood: the order of the files, the times, the skip of
+// bad files, and the places of the pictures. The last tests run the real layout without a window.
+namespace slides.main
+
+// A show that started at the first of `count` files, at 10 seconds.
+fn tour_of(count: u64) -> slides.show.Tour {
+    let t = slides.show.Tour {}
+    slides.show.begin(mut t, 0, count, 10 * SECOND)
+    t
+}
+
+// ---------------------------------------------------------------- order
+
+test "the show follows the list and starts again after the last file" {
+    let t = tour_of(3)
+    let at: u64 = 0
+    for want in [1u64, 2, 0, 1] {
+        assert t.goal == want
+        at = t.goal
+        slides.show.changed(mut t, at, 3, SECOND)
+        slides.show.settle(mut t, 2 * SECOND)
+    }
+}
+
+test "bad files are skipped, and the open file stays alone after a full round" {
+    let t = tour_of(4)
+    slides.show.reject(mut t, 0, 4)
+    assert t.goal == 2 && !t.alone
+    slides.show.reject(mut t, 0, 4)
+    assert t.goal == 3 && !t.alone
+    slides.show.reject(mut t, 0, 4)
+    assert t.alone && slides.show.wake_at(t, 0, SECOND) == 0
+    assert tour_of(1).alone
+}
+
+test "the search passes the open file one time only" {
+    let t = tour_of(4)
+    slides.show.press(mut t, .Previous, 1, 4, SECOND)
+    assert t.goal == 0 && t.hurry
+    slides.show.reject(mut t, 1, 4)
+    assert t.goal == 3
+    slides.show.reject(mut t, 1, 4)
+    assert t.goal == 2 && !t.alone
+    slides.show.reject(mut t, 1, 4)
+    assert t.alone && !t.hurry
+}
+
+test "the arrow keys change the goal, also many times" {
+    let t = tour_of(5)
+    slides.show.press(mut t, .Next, 0, 5, SECOND)
+    slides.show.press(mut t, .Next, 0, 5, SECOND)
+    assert t.goal == 2 && t.hurry && slides.show.is_time(t, 99 * SECOND, SECOND)
+    slides.show.press(mut t, .Previous, 0, 5, SECOND)
+    slides.show.press(mut t, .Previous, 0, 5, SECOND)
+    // The goal is the open file again, so nothing changes.
+    assert !t.hurry && t.goal == 1
+    slides.show.press(mut t, .Previous, 0, 5, SECOND)
+    assert t.goal == 4 && t.hurry
+    slides.show.changed(mut t, 4, 5, SECOND)
+    assert t.goal == 0 && !t.hurry && !t.back
+}
+
+test "an arrow key tries the bad files again" {
+    let t = tour_of(2)
+    slides.show.reject(mut t, 0, 2)
+    assert t.alone
+    slides.show.press(mut t, .Next, 0, 2, SECOND)
+    assert !t.alone && t.hurry && t.goal == 1
+}
+
+// ---------------------------------------------------------------- time
+
+test "a still picture stays 5 seconds and needs one timer only" {
+    let t = tour_of(3)
+    let leave = slides.show.leave_at(t.since, 0, 0)
+    assert leave == 15 * SECOND
+    assert slides.show.wake_at(t, leave, 11 * SECOND) == leave
+    assert !slides.show.is_time(t, leave, leave - 1) && slides.show.is_time(t, leave, leave)
+}
+
+test "the fade goes from 0 to 1 in one second" {
+    let t = tour_of(3)
+    slides.show.changed(mut t, 1, 3, 20 * SECOND)
+    assert t.mix == 0.0 && slides.show.wake_at(t, 0, 20 * SECOND) == 20 * SECOND + 16_000_000
+    assert slides.show.mix_at(t.fade, 20 * SECOND) == 0.0 && slides.show.mix_at(t.fade, 21 * SECOND) == 1.0
+    assert std.f32.abs(slides.show.mix_at(t.fade, 20 * SECOND + SECOND / 2) - 0.5) < 0.001
+    let last: f32 = 0.0
+    for i in 1..=100u64 {
+        let now = slides.show.mix_at(t.fade, 20 * SECOND + i * 10_000_000)
+        assert now > last
+        last = now
+    }
+    slides.show.settle(mut t, 21 * SECOND)
+    assert t.fade == 0 && t.mix == 1.0 && slides.show.leave_at(t.since, 0, 0) == 26 * SECOND
+}
+
+test "a pause does not count" {
+    let t = tour_of(3)
+    slides.show.press(mut t, .Pause, 0, 3, 12 * SECOND)
+    assert t.paused && slides.show.wake_at(t, 15 * SECOND, 13 * SECOND) == 0
+    assert !slides.show.is_time(t, 15 * SECOND, 99 * SECOND)
+    slides.show.press(mut t, .Pause, 0, 3, 40 * SECOND)
+    // 2 seconds are over, so 3 seconds are left.
+    assert !t.paused && slides.show.leave_at(t.since, 0, 0) == 43 * SECOND
+}
+
+test "an arrow key in a pause gives the new picture its full time" {
+    let t = tour_of(3)
+    slides.show.press(mut t, .Pause, 0, 3, 12 * SECOND)
+    slides.show.press(mut t, .Next, 0, 3, 20 * SECOND)
+    assert t.paused && slides.show.is_time(t, 99 * SECOND, 20 * SECOND)
+    slides.show.changed(mut t, 1, 3, 20 * SECOND)
+    slides.show.settle(mut t, 21 * SECOND)
+    assert t.paused
+    slides.show.press(mut t, .Pause, 1, 3, 50 * SECOND)
+    assert slides.show.leave_at(t.since, 0, 0) == 55 * SECOND
+}
+
+test "an animation finishes its loop, but not a very long one" {
+    // Loops of 2 seconds since second 10: the loop at second 15 ends at second 16.
+    assert slides.show.leave_at(10 * SECOND, 10 * SECOND, 2 * SECOND) == 16 * SECOND
+    // A loop that ends exactly at the time to leave.
+    assert slides.show.leave_at(10 * SECOND, 10 * SECOND, 5 * SECOND) == 15 * SECOND
+    // The rest of the loop needs 29 seconds, or 30 seconds.
+    assert slides.show.leave_at(10 * SECOND, 10 * SECOND, 34 * SECOND) == 44 * SECOND
+    assert slides.show.leave_at(10 * SECOND, 10 * SECOND, 35 * SECOND) == 15 * SECOND
+}
+
+test "cues before the start and after the end do nothing" {
+    let t = slides.show.Tour {}
+    for c in [slides.show.Cue.Stop, .Pause, .Next, .Previous] { slides.show.press(mut t, c, 0, 3, SECOND) }
+    assert t.order == .Nothing && !t.paused && !t.hurry && slides.show.wake_at(t, 0, SECOND) == 0
+    slides.show.press(mut t, .Start, 0, 3, SECOND)
+    assert t.order == .Start
+    let running = tour_of(3)
+    slides.show.press(mut running, .Stop, 0, 3, SECOND)
+    assert running.order == .Stop
+}
+
+// ---------------------------------------------------------------- length of a loop
+
+test "the loop time is the sum of the frame times" {
+    // The file has a frame of 50 ms and a frame of 0 ms. The program shows the second one for 100 ms.
+    let gif = slides.picture.tiny_gif()
+    assert slides.loops.loop_ns(gif) == 150_000_000
+    for size in 0..gif.len() { assert slides.loops.loop_ns(gif.slice(0, size)) <= 150_000_000 }
+    assert slides.loops.loop_ns([]) == 0
+}
+
+test "the loop time of an animated WebP" {
+    // The file has a frame of 40 ms and a frame of 70 ms.
+    let file = slides.webp.two_frames(0)
+    assert slides.loops.loop_ns(file) == 110_000_000
+    assert slides.loops.loop_ns(file.slice(0, file.len() - 1)) == 0
+}
+
+// ---------------------------------------------------------------- places
+
+// A running show in the middle of a fade: a wide picture leaves and a high picture comes.
+fn fading() -> State {
+    let s = with_photo()
+    s.count = 3
+    s.src = slides.view.Extent { w: 2000.0, h: 4000.0 }
+    slides.show.begin(mut s.tour, 0, 3, SECOND)
+    slides.show.changed(mut s.tour, 1, 3, SECOND)
+    s.tour.mix = 0.5
+    s.tour.old = ui.ImageId { raw: 2 }
+    s.tour.old_src = slides.view.Extent { w: 6000.0, h: 4000.0 }
+    s
+}
+
+// Draw a state and return the box of a part of the show, or a box of size -1.
+fn show_box(s: State, layer: str, name: str) -> ui.Rect {
+    let scene = ui.Scene.new<Msg>(s.stage.w, s.stage.h)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => draw(s, mut v) }
+    scene.rect_of(ui.key("show").child(layer).child(name)) ?? ui.Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
+}
+
+test "a fade shows both pictures, each at its own fit" {
+    let s = fading()
+    assert same_place(show_box(s, "old", "picture"), slides.view.Frame { x: 40.0, y: 0.0, w: 1200.0, h: 800.0 })
+    assert same_place(show_box(s, "new", "picture"), slides.view.Frame { x: 440.0, y: 0.0, w: 400.0, h: 800.0 })
+    assert same_place(show_box(s, "before", "shade"), slides.view.Frame { x: 0.0, y: 0.0, w: 440.0, h: 800.0 })
+    assert same_place(show_box(s, "after", "shade"), slides.view.Frame { x: 840.0, y: 0.0, w: 440.0, h: 800.0 })
+    assert show_box(s, "above", "shade").w < 0.0
+}
+
+test "the show has no controls" {
+    let s = fading()
+    s.desk.shown = true
+    s.desk.strip.pin = true
+    assert box_of(s, "dock").w < 0.0 && box_of(s, "strip").w < 0.0 && !has_strip(s)
+}
+
+test "the areas around a small picture cover the window" {
+    let stage = wide()
+    let f = slides.show.place_of(slides.view.Extent { w: 301.0, h: 201.0 }, stage)
+    let sum = f.w * f.h
+    for edge in slides.show.around(f, stage) { sum += edge.w * edge.h }
+    assert f.w == 301.0 && f.h == 201.0 && std.f32.abs(sum - stage.w * stage.h) < 1.0
+}
+
+test "the show starts with an open picture only" {
+    let s = with_photo()
+    take_cue(mut s, .Start)
+    assert s.tour.order == .Start
+    let empty = State { stage: wide() }
+    take_cue(mut empty, .Start)
+    assert empty.tour.order == .Nothing
+    let editing = opened()
+    take_cue(mut editing, .Start)
+    assert editing.tour.order == .Nothing
+}

@@ -27,7 +27,9 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 - `src/actions.blood`: open, delete, copy, move and clipboard. It has the same namespace as `src/main.blood`. `win/files.c` calls the Windows shell.
 - `src/tools.blood`: the edit panel: its drawing, its messages, and the start of a save. It has the same namespace as `src/main.blood`.
 - `src/edit.blood`: the settings of the panel, the size of the result and the name of the copy. `src/crop.blood`: the crop math.
-- `src/export.blood`: makes the copy on its own thread. `src/exif.blood`: the photo data of a JPEG copy.
+- `src/export.blood`: makes the copy on its own thread. `src/exif.blood`: the photo data of a JPEG copy. `src/profile.blood`: the color profile of a PNG or WebP copy.
+- `src/slideshow.blood`: the slideshow in the window. It has the same namespace as `src/main.blood`. `src/show.blood`: its order, time and fade rules. `src/loops.blood`: the loop time of an animation. `win/show.c`: the pointer, the window place and the sleep setting.
+- `tools/show.py`: builds and runs `tests/show_check.blood`, then checks the window states and the cost of a show. Run it with `uvx --with pillow python tools/show.py`. It opens full screen windows.
 - `tools/edit.py`: builds and runs `tests/edit_check.blood`. It checks the edit panel in the real window, compares the copies with Pillow and measures memory. Run it with `uvx --with pillow python tools/edit.py`.
 - `src/mix.blood`: mixes transparent pixels with the stage color. It also has the stage color.
 - `tests/files_check.blood`: checks the file actions in the real window. It puts its own small files in the Recycle Bin. Its first lines show the command.

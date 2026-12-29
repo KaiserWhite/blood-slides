@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.1 (2026-12-29)
+Purpose: watch the pictures of a folder without a key press for each one.
+
+### Added
+- Slideshow (`src/slideshow.blood`, `src/show.blood`). `F5` or a toolbar button starts it at the open picture. Each picture stays 5 seconds and changes with a soft cross-fade of 1 second. The list starts again after the last picture. Space pauses, Left and Right change the picture, and Escape, `F5` or a click ends it.
+- Full screen, a hidden mouse pointer and a PC that stays awake during the show (`win/show.c`). A pause lets the PC sleep. The window gets its old size and state back.
+- A GIF or an animated WebP moves during the show and finishes its loop when the rest is shorter than 30 seconds (`src/loops.blood`).
+- `tests/show_check.blood` and `tools/show.py`. Purpose: check the show in the real window. `npm test` does not run them.
+
+### Fixed
+- PNG and WebP copies keep the color profile (`src/profile.blood`). Before, a wide-color photo could look paler in these copies.
+
+### Measured
+- 24 megapixel photos on a 3440 x 1440 screen: 128 MB private bytes in the window, at most 300 MB during the show, 157 MB after the first show. Later shows leave 207 MB, and more shows do not increase it. Full screen alone, without a show, gives 196 MB.
+- Processor time for a still picture between two fades: less than 3 ms in 3 seconds. One fade: 75 to 85 ms.
+- Program file: 3.5 MB.
+
+### Known limits
+- Memory stays higher after a show than before it.
+- The check of the sleep setting reads a flag that all programs share. `tools/show.py` prints `skip` when a different program holds it.
+
 ## 0.2.0 (2026-12-29)
 Purpose: make a small change to a picture without a different program, and never risk the original.
 

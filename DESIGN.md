@@ -47,13 +47,23 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - The window title shows the file name and the position: `img2.jpg (2 of 7)`.
 - The program does not play videos. The list skips them. A video that the user opens shows the message for an unsupported file.
 - A pointer movement shows the toolbar and the film strip. They hide after 2.5 seconds without movement. They stay while the pointer is on them and while the user drags the picture.
-- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen, open, edit, copy, move, delete. The edit button is gray when the panel cannot open. An empty space of 12 units separates the delete button. A window that is too narrow for all buttons hides the last three.
+- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen, open, edit, slideshow, copy, move, delete. The edit button is gray when the panel cannot open. An empty space of 12 units separates the delete button. A window that is too narrow for all buttons hides the last three.
 - The film strip shows the files around the open file. A click opens a file. The wheel over the strip scrolls it and does not zoom. When another file opens, the strip moves to it.
 - `F` keeps the film strip visible. `F` again lets it hide. A folder with one file has no strip.
 - A dropped file replaces the current file, and its folder becomes the list. The view starts fitted again. With many files, the program opens the first one.
 - The open button and `Ctrl+O` show the file dialog of Windows. It starts at the folder of the open file. The chosen file opens as a dropped file does. A cancel changes nothing.
 - The open button does not show while a file still loads.
 - The Blood `image` package decodes a picture when it can. The Windows codecs decode the other kinds, such as HEIC and RAW.
+
+## Slideshow rules
+- `F5` or the play button starts the show at the open picture. The order is the order of the folder, and it starts again at the end.
+- The show fills the screen with the stage color and one picture. It draws no text and no controls. The pointer hides after 1 second without movement.
+- Each picture stays 5 seconds. A cross-fade of 1 second follows. Each picture has its own fit and its own turn.
+- Space pauses. Left and Right change the picture at once. Escape, `F5` and a click end the show. All other keys do nothing.
+- The PC and the screen stay awake while the show runs, not during a pause.
+- A damaged or missing file is skipped. The show ends when no file can be shown.
+- Hold at most two decoded pictures. Use no processor time between two fades for a still picture.
+- After the show, the window has its old size and state, and the last picture stays open.
 
 ## File action rules
 - Delete moves the file to the Recycle Bin. F7 copies it to a folder. F8 moves it to a folder. `Ctrl+C` puts it on the clipboard.
@@ -71,7 +81,7 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - The turn of the view is the first turn of the copy.
 - The panel shows the size of the result before the save. A number that is not legal shows a message and stops the save.
 - The first format is the format of the original. A file that the program cannot write becomes a JPEG. The first quality is 90.
-- A JPEG copy keeps the photo data and the RGB color profile. Its orientation is 1.
+- A JPEG copy keeps the photo data and the RGB color profile. Its orientation is 1. PNG and WebP copies keep the RGB color profile.
 - Transparent parts become white in JPEG and BMP. PNG and WebP keep them.
 - A failure shows a message, keeps the panel open and leaves no file.
 - After a save, the new file is in the list and on the screen.

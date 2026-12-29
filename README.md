@@ -32,6 +32,7 @@ Windows needs its own codecs for HEIC and RAW. The Microsoft Store has them: "HE
 | `R`, `Shift+R` | Turn the view right or left. The file does not change. |
 | `E` | Edit a copy: turn, crop, resize, change the format |
 | `F` | Keep the film strip visible |
+| F5 | Start or end the slideshow |
 | F11 | Full screen |
 | Delete | Move the file to the Recycle Bin |
 | F7 | Copy the file to a folder |
@@ -42,6 +43,10 @@ Windows needs its own codecs for HEIC and RAW. The Microsoft Store has them: "HE
 Move the mouse to see the toolbar and the film strip.
 You can also drop a file on the window.
 
+## Slideshow
+Press F5 or the play button in the toolbar. The show starts at the open picture and fills the screen.
+Each picture stays 5 seconds and fades into the next one. Space pauses and continues. Left and Right change the picture. Escape, F5 or a click ends the show.
+
 ## Edit a copy
 Press `E` or the crop button in the toolbar. The panel works for still pictures only.
 1. Turn or flip the picture.
@@ -51,5 +56,5 @@ Press `E` or the crop button in the toolbar. The panel works for still pictures 
 5. Press `Ctrl+S` or "Save copy". Press Escape or "Cancel" to stop without a copy.
 
 The copy is a new file next to the original: `photo (edited).jpg`, then `photo (edited 2).jpg`. The original never changes, and a copy never replaces a file.
-A JPEG copy keeps the camera data, the place and the color profile. The other formats do not keep them.
+A JPEG copy keeps the camera data, the place and the color profile. PNG and WebP copies keep the color profile only. A BMP copy keeps neither.
 JPEG and BMP cannot be transparent, so transparent parts become white.
