@@ -15,8 +15,8 @@ Purpose: install the program with one file, and get a new version without a manu
 - The toolbar has one more button. A window narrower than 616 units hides it first, so the file buttons stay as before.
 
 ### Decisions
-- Releases are in a separate public repo. Purpose: the program needs no password, and the source code stays private.
-- The public text of a release is the "Purpose:" line of its section here. The rest names files of the private repo.
+- Releases are in the repo of the code, which is public. So the program needs no password.
+- The text of a release is the "Purpose:" line of its section here. It is short enough for a user to read.
 - WinHTTP and BCrypt of Windows do the network and the SHA-256. Windows loads them at the first check.
 - The program looks at the clock each hour while it is open. Purpose: a window that stays open for days also finds a new version.
 

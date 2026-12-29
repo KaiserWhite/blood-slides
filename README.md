@@ -4,7 +4,7 @@ A small, fast viewer for pictures and GIFs on Windows. It does not play videos.
 Open one picture, for example with the button in the empty window. Then move through its folder with the arrow keys or the mouse.
 
 ## Install
-1. Download `blood-slides-setup-<version>.exe` from https://github.com/KaiserWhite/blood-slides-releases/releases
+1. Download `blood-slides-setup-<version>.exe` from https://github.com/KaiserWhite/blood-slides/releases
 2. Start the file. Windows can show the blue window "Windows protected your PC", because the file has no paid signature. Click "More info", and then "Run anyway". Do this only for a file from the address above.
 3. Open Settings > Apps > Default apps > Blood-slides, and choose the file types.
 

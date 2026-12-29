@@ -11,7 +11,7 @@ import { readVersion } from "./version.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 // The same repo as `API` and `FILES` in src/update.blood.
-const REPO = "KaiserWhite/blood-slides-releases";
+const REPO = "KaiserWhite/blood-slides";
 
 // ---------------------------------------------------------------- checks
 
@@ -33,8 +33,8 @@ function findSetup(version) {
   return path;
 }
 
-// Give the public text of a release: the "Purpose:" line of the first section of CHANGELOG.md.
-// The rest of the section names files of the private code repo, so it does not go to the public one.
+// Give the text of a release: the "Purpose:" line of the first section of CHANGELOG.md.
+// The rest of the section is for programmers, so it does not go to the release.
 // The title of the section must have this version.
 function readNotes(version) {
   const text = readFileSync(join(root, "CHANGELOG.md"), "utf8").replace(/\r\n/g, "\n");

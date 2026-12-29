@@ -11,7 +11,7 @@ fn answer(tag: str, name: str, url: str, digest: str) -> Vec<u8> {
 
 // A correct answer for version 0.3.0.
 const NAME: str = "blood-slides-setup-0.3.0.exe"
-const URL: str = "https://github.com/KaiserWhite/blood-slides-releases/releases/download/v0.3.0/blood-slides-setup-0.3.0.exe"
+const URL: str = "https://github.com/KaiserWhite/blood-slides/releases/download/v0.3.0/blood-slides-setup-0.3.0.exe"
 
 fn good() -> Vec<u8> { answer("v0.3.0", NAME, URL, "\"sha256:$HEX\"") }
 
@@ -58,11 +58,11 @@ test "a release without a correct checksum is refused" {
 
 test "a wrong address is refused" {
     let wrong = [
-        "http://github.com/KaiserWhite/blood-slides-releases/releases/download/v0.3.0/$NAME"
-        "https://github.com/Other/blood-slides-releases/releases/download/v0.3.0/$NAME"
-        "https://github.com.example.com/KaiserWhite/blood-slides-releases/releases/download/v0.3.0/$NAME"
-        "https://github.com/KaiserWhite/blood-slides-releases/releases/download/../../../../Other/x/$NAME"
-        "https://github.com/KaiserWhite/blood-slides-releases/releases/download/v0.2.0/$NAME"
+        "http://github.com/KaiserWhite/blood-slides/releases/download/v0.3.0/$NAME"
+        "https://github.com/Other/blood-slides/releases/download/v0.3.0/$NAME"
+        "https://github.com.example.com/KaiserWhite/blood-slides/releases/download/v0.3.0/$NAME"
+        "https://github.com/KaiserWhite/blood-slides/releases/download/../../../../Other/x/$NAME"
+        "https://github.com/KaiserWhite/blood-slides/releases/download/v0.2.0/$NAME"
         ""
     ]
     for url in wrong { assert reason(answer("v0.3.0", NAME, url, "\"sha256:$HEX\"")) == "The new version has a wrong download address." }

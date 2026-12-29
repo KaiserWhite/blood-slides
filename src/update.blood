@@ -8,8 +8,8 @@ namespace slides.update
 pub const VERSION: str = "0.2.2"
 
 // The place of the releases. These addresses are fixed: no option and no variable can change them.
-pub const API: str = "https://api.github.com/repos/KaiserWhite/blood-slides-releases/releases/latest"
-const FILES: str = "https://github.com/KaiserWhite/blood-slides-releases/releases/download/"
+pub const API: str = "https://api.github.com/repos/KaiserWhite/blood-slides/releases/latest"
+const FILES: str = "https://github.com/KaiserWhite/blood-slides/releases/download/"
 
 // The largest answer of the API and the largest setup file, in bytes.
 pub const API_LIMIT: u64 = 1_048_576

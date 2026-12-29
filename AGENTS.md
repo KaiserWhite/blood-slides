@@ -49,7 +49,7 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 - A new C function needs a line in `win/native.h` and in `src/native.blood`. A new C file needs a line in `package.blood`.
 
 ## Make a release
-Releases are in the public repo `KaiserWhite/blood-slides-releases`. This repo stays private.
+Releases are in this repo, `KaiserWhite/blood-slides`. The repo is public, so commit no secret and no personal file.
 1. Set the same new version in `package.blood`, `VERSION` in `src/update.blood`, and `package.json`. Write the first section of `CHANGELOG.md`. It becomes the public release notes.
 2. Run `npm test`, `npm run build` and `npm run installer`. Install [Inno Setup](https://jrsoftware.org/isinfo.php) once with `scoop install inno-setup`.
 3. Run `node tools/release.mjs`. It checks the setup file and prints what it would do.
