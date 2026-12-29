@@ -115,6 +115,7 @@ fn place_in(folder: slides.folder.Folder, mut s: State) {
     s.want = folder.at
     s.count = folder.names.len()
     s.title = slides.folder.title_of(folder)
+    s.name = if folder.names.is_empty() { "" } else { folder.names[folder.at].clone() }
     slides.strip.follow(mut s.desk.strip, folder.at)
 }
 

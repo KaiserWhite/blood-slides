@@ -3,7 +3,7 @@
 // src/neighbors.blood decodes the next and the previous file on a second thread.
 // src/browse.blood has the arrow keys, the mouse drag and the view keys. It belongs to this namespace.
 // src/panel.blood has the toolbar and the film strip. src/actions.blood has open, delete, copy and move.
-// Both belong to this namespace too. src/mix.blood mixes transparent pixels with the stage color.
+// src/tools.blood has the edit panel. These three belong to this namespace too. src/mix.blood mixes transparent pixels with the stage color.
 // src/orient.blood turns pixels. src/native.blood calls Windows for HEIC, RAW, thumbnails, and drag and drop.
 //
 // Use: blood-slides.exe <file> [--report]
@@ -16,6 +16,7 @@ namespace slides.main
 // Everything the user can do, and the frame timer.
 // src/browse.blood handles `Go` (another file), `Hold` (mouse drag) and `Look` (zoom keys and turns).
 // src/panel.blood handles `Act` (the controls). src/actions.blood handles `File` (open, delete, copy, move).
+// src/tools.blood handles `Edit` (the edit panel).
 @derive(Copy)
 pub enum Msg {
     Resized { info: ui.WindowInfo }
@@ -26,22 +27,25 @@ pub enum Msg {
     Look { look: Look }
     Act { act: Act }
     File { wish: Wish }
+    Edit { change: Change }
     Close
 }
 
 // The state that the draw function reads. `due_ns` is the time of the next frame of a movie, or 0.
 // `src` is the upright size of the picture. It includes the turns of the user.
 // `turns` counts the turns of the user to the right, from 0 to 3.
-// `at` is the place of the open file in a list of `count` files. An arrow key changes `want`.
+// `name` is the file name. `at` is the place of the open file in a list of `count` files. An arrow key changes `want`.
 // Then `open_wanted` opens that file. `held` is true while the user drags from `hand_x`, `hand_y`.
 // `wish` is a file action that the main loop must do after this turn (see src/actions.blood).
 // `desk` is the state of the controls (see src/controls.blood). It stays when another file opens.
+// `moving` is true for a GIF or an animated WebP. `edit` is the edit panel (see src/edit.blood).
 pub struct State {
     src: slides.view.Extent = slides.view.Extent {}
     stage: slides.view.Stage = slides.view.Stage {}
     cam: slides.view.Camera = slides.view.Camera {}
     picture: ui.ImageId = ui.ImageId.none()
     title: str = "Blood-slides"
+    name: str = ""
     problem: str = ""
     due_ns: u64 = 0
     tick: bool = false
@@ -54,20 +58,22 @@ pub struct State {
     hand_y: f32 = 0.0
     wish: Wish = .Nothing
     desk: slides.controls.Desk = slides.controls.Desk {}
+    moving: bool = false
+    edit: slides.edit.Edit = slides.edit.Edit {}
 }
 
 // The open file. A still picture has a `path` and a `head` (see src/neighbors.blood).
 // `photo` holds its pixels at the size of the window. The program reads the file again when it needs more detail.
 // A GIF or an animated WebP has a `movie`. An empty window has none of them.
 // `loaded` is the decoded size of a still picture, in eighths (0 = not decoded).
-// `turns` is the value of `State.turns` for the pixels on the screen.
+// `pose` is the turn of the user for the pixels on the screen (see `shown_pose` in src/tools.blood).
 pub struct Media {
     path: str = ""
     head: slides.neighbors.Header = slides.neighbors.Header {}
     photo: Option<slides.neighbors.Photo> = .None
     loaded: u32 = 0
     movie: Option<slides.picture.Movie> = .None
-    turns: u32 = 0
+    pose: slides.orient.Pose = slides.orient.Pose {}
 }
 
 // ---------------------------------------------------------------- draw
@@ -127,23 +133,27 @@ fn draw_stage(s: State, mut v: ui.View<Msg>) {
 }
 
 // Draw the window: the stage, and the controls above it (`draw_panel` in src/panel.blood).
+// The open edit panel replaces the controls and the keys (src/tools.blood).
 // The window box receives the wheel and the pointer, also when the pointer is on a control.
 // `pkg/ui` handles F11 itself: it switches full screen and sends a new window size.
 fn draw(s: State, mut v: ui.View<Msg>) {
     v.stack("window", ui.Box { h: .Fill }) { mut v =>
         draw_stage(s, mut v)
-        draw_panel(s, mut v)
+        if s.edit.open { draw_tools(s, mut v) } else { draw_panel(s, mut v) }
     }
     v.on_input { move e =>
         match e.kind {
+            _ if s.edit.open => tool_reply(e, s.edit.drag.is_some())
             .Wheel { dy, .. } => .Send(Msg.Wheel { dy, x: e.x, y: e.y })
             _ => pointer_reply(e, s)
         }
     }
+    if s.edit.open { return bind_tool_keys(mut v) }
     v.key(.Escape, ui.Mods {}, Msg.Close)
     bind_keys(mut v)
     bind_panel_keys(mut v)
     bind_file_keys(mut v)
+    bind_edit_key(mut v)
 }
 
 // ---------------------------------------------------------------- update
@@ -153,7 +163,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Resized { info } => {
             s.stage = slides.view.Stage { w: info.w, h: info.h, scale: info.scale }
-            s.cam = slides.view.settle(s.cam, s.src, s.stage)
+            place_picture(mut s)
             slides.controls.resize(mut s.desk, s.stage, s.count, std.perf.now_ns())
         }
         .Wheel { dy, x, y } => {
@@ -169,6 +179,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Look { look } => change_look(mut s, look)
         .Act { act } => do_act(mut s, act, mut cmds)
         .File { wish } => make_wish(mut s, wish)
+        .Edit { change } => do_change(mut s, change)
         .Close => cmds.quit()
     }
 }
@@ -188,6 +199,7 @@ fn explain(e: image.Error) -> str {
 fn open_bytes(path: str, move bytes: Vec<u8>, mut s: State) -> Media needs { slides.native.Codec } fails { image.Error } {
     let head = slides.neighbors.read_header(path, bytes)?
     s.src = slides.orient.turned_size(head.stored, head.pose)
+    s.moving = head.moving
     if head.moving {
         s.tick = true
         return Media { movie: .Some(slides.picture.open_movie(move bytes)?) }
@@ -239,8 +251,8 @@ fn upload_turned(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, pixels: v
 // A photo at the size of the window stays in memory. A photo for a zoom can be very large, so it does not stay.
 fn refresh_still(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { std.sys.Fs, ui.WindowHost, slides.native.Codec } fails { std.sys.IoError, image.Error } {
     let wanted = slides.view.eighths_for(s.cam.zoom, s.stage.scale)
-    if media.turns == s.turns && !slides.view.must_reload(media.loaded, wanted, s.cam.fit) { return }
-    let pose = slides.orient.turned(media.head.pose, s.turns)
+    if media.pose == shown_pose(s) && !slides.view.must_reload(media.loaded, wanted, s.cam.fit) { return }
+    let pose = slides.edit.joined(media.head.pose, shown_pose(s))
     media.loaded = wanted
     if media.photo is .Some(ready) && ready.eighths == wanted { return upload_turned(mut r, mut s, ready.pixels, pose) }
     let pixels = slides.neighbors.decode_file(media.path, media.head, wanted)?
@@ -286,10 +298,10 @@ fn refresh(mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: Stat
     }
     let held = std.mem.take(mut media.movie)
     if move held is .Some(movie) {
-        refresh_movie(mut movie, media.turns != s.turns, mut r, mut s)?
+        refresh_movie(mut movie, media.pose != shown_pose(s), mut r, mut s)?
         media.movie = .Some(move movie)
     }
-    media.turns = s.turns
+    media.pose = shown_pose(s)
 }
 
 // Close the file after a failure and show the message.
@@ -348,6 +360,7 @@ fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { ui
         sh.on_change { info => Msg.Resized { info } }
         if s.due_ns != 0 && !s.tick { sh.at("frame", s.due_ns, Msg.Tick) }
         set_timers(s, mut sh)
+        set_save_timer(s, mut sh)
     }, { _id, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) })
 }
 
@@ -355,7 +368,7 @@ fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { ui
 fn sync_stage(r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
     if r.window(ui.app.MAIN) is .Some(info) {
         s.stage = slides.view.Stage { w: info.w, h: info.h, scale: info.scale }
-        s.cam = slides.view.settle(s.cam, s.src, s.stage)
+        place_picture(mut s)
     }
 }
 
@@ -378,10 +391,11 @@ pub enum Until { Strip, Close }
 // Repeat turns until the user closes the window. With `.Strip`, return true as soon as the film strip
 // shows. Then `show` starts the thread of the film strip and calls this function again.
 // `orders` and `thumbs` connect the main thread and the thread of the film strip (src/strip.blood).
-fn run_turns(talk: bool, until: Until, mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost, slides.native.Native } {
+fn run_turns(talk: bool, until: Until, mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, orders: std.sync.Channel<slides.strip.Job>, thumbs: std.sync.Channel<slides.strip.Done>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
     let waiting = talk && s.picture.is_none()
     while true {
         serve_wish(mut shelf, jobs, done, orders, thumbs, mut media, mut r, mut s)
+        if !serve_edit(mut shelf, jobs, done, mut media, mut r, mut s) { return false }
         prepare(mut shelf, jobs, done, mut media, mut r, mut s)
         if until == .Strip && slides.controls.strip_shows(s.desk) { return true }
         serve_strip(shelf.folder, orders, thumbs, mut r, mut s)

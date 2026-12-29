@@ -1,0 +1,177 @@
+// Crop math: the crop rectangle, its shapes, and what a mouse drag does to it.
+// Every function here is pure. All places are pixels of the picture after the turn of the user.
+// Related: src/edit.blood holds the rectangle. src/tools.blood draws it. tests/crop_tests.blood tests this file.
+namespace slides.crop
+
+// ---------------------------------------------------------------- shapes
+
+// The shapes that the panel offers. `Free` lets the user choose the width and the height.
+@derive(Copy, Eq, Show)
+pub enum Shape { Free, Original, Square, Four, Sixteen }
+
+// Give the width divided by the height, or 0 for a free shape.
+// A tall picture gets the tall form: 3:4 for 4:3, and 9:16 for 16:9. So a turn of the picture also turns the shape.
+pub fn ratio_of(shape: Shape, src: slides.view.Extent) -> f32 {
+    let long = match shape {
+        .Free => return 0.0
+        .Original => return src.w / src.h
+        .Square => 1.0
+        .Four => 4.0 / 3.0
+        .Sixteen => 16.0 / 9.0
+    }
+    if src.w >= src.h { long } else { 1.0 / long }
+}
+
+// The rectangle that covers the whole picture.
+pub fn whole(src: slides.view.Extent) -> slides.view.Frame { slides.view.Frame { x: 0.0, y: 0.0, w: src.w, h: src.h } }
+
+// Give the largest rectangle with this ratio. Its center stays near the center of the old rectangle.
+pub fn shaped(crop: slides.view.Frame, src: slides.view.Extent, ratio: f32) -> slides.view.Frame {
+    if ratio <= 0.0 { return crop }
+    let w = std.f32.min(src.w, src.h * ratio)
+    let h = w / ratio
+    let x = std.f32.clamp(crop.x + crop.w / 2.0 - w / 2.0, 0.0, std.f32.max(src.w - w, 0.0))
+    let y = std.f32.clamp(crop.y + crop.h / 2.0 - h / 2.0, 0.0, std.f32.max(src.h - h, 0.0))
+    slides.view.Frame { x, y, w, h }
+}
+
+// ---------------------------------------------------------------- whole pixels
+
+// The rectangle in whole pixels. It has at least one pixel and stays in the picture.
+@derive(Copy, Eq, Show)
+pub struct Area { pub x: u32, pub y: u32, pub w: u32, pub h: u32 }
+
+// Round one axis. The result is the first pixel and the number of pixels.
+fn round_axis(at: f32, size: f32, room: f32) -> (u32, u32) {
+    let first = std.f32.clamp(std.f32.round(at), 0.0, std.f32.max(room - 1.0, 0.0))
+    let end = std.f32.clamp(std.f32.round(at + size), first + 1.0, std.f32.max(room, first + 1.0))
+    (first.to_u32(), (end - first).to_u32())
+}
+
+pub fn area_of(crop: slides.view.Frame, src: slides.view.Extent) -> Area {
+    let (x, w) = round_axis(crop.x, crop.w, src.w)
+    let (y, h) = round_axis(crop.y, crop.h, src.h)
+    Area { x, y, w, h }
+}
+
+// ---------------------------------------------------------------- turn
+
+// Move the rectangle with the picture. `src` is the size before the turn.
+// The pose first mirrors left to right. Then it turns right by 90 degrees, `turns` times.
+pub fn turned(crop: slides.view.Frame, src: slides.view.Extent, pose: slides.orient.Pose) -> slides.view.Frame {
+    let now = crop
+    let size = src
+    if pose.mirror { now = slides.view.Frame { x: size.w - now.x - now.w, ..now } }
+    for _i in 0..pose.turns % 4 {
+        now = slides.view.Frame { x: size.h - now.y - now.h, y: now.x, w: now.h, h: now.w }
+        size = slides.view.Extent { w: size.h, h: size.w }
+    }
+    now
+}
+
+// ---------------------------------------------------------------- grips
+
+// What a press on the picture takes.
+// `Edge` is a side or a corner: `across` is -1 for left and 1 for right, `down` is -1 for top and 1 for bottom.
+// `Move` is the inside of the rectangle. `Draw` starts a new rectangle.
+@derive(Copy, Eq, Show)
+pub enum Grip { Edge { across: f32, down: f32 }, Move, Draw }
+
+// Find the side of one axis that is near `at`: -1, 1, or 0 for none.
+// Inside a small rectangle, the reach is smaller. So the user can still take its middle.
+fn side_at(at: f32, start: f32, size: f32, reach: f32) -> f32 {
+    let inside = at > start && at < start + size
+    let near = if inside { std.f32.min(reach, size / 3.0) } else { reach }
+    let (first, last) = (std.f32.abs(at - start), std.f32.abs(at - start - size))
+    if std.f32.min(first, last) > near { return 0.0 }
+    if first < last { -1.0 } else { 1.0 }
+}
+
+// Report whether `at` is in the range, or at most `reach` next to it.
+fn is_near(at: f32, start: f32, size: f32, reach: f32) -> bool { at >= start - reach && at <= start + size + reach }
+
+// Find what a press at `x`, `y` takes. A rectangle that covers the whole picture cannot move,
+// so a press inside it starts a new rectangle.
+pub fn grip_at(crop: slides.view.Frame, src: slides.view.Extent, x: f32, y: f32, reach: f32) -> Grip {
+    if !is_near(x, crop.x, crop.w, reach) || !is_near(y, crop.y, crop.h, reach) { return .Draw }
+    let across = side_at(x, crop.x, crop.w, reach)
+    let down = side_at(y, crop.y, crop.h, reach)
+    if across != 0.0 || down != 0.0 { return .Edge { across, down } }
+    if crop == whole(src) { .Draw } else { .Move }
+}
+
+// ---------------------------------------------------------------- drag
+
+// A drag that runs: what the user holds, the rectangle at the press, and the place of the press.
+@derive(Copy, Eq, Show)
+pub struct Drag { pub grip: Grip, pub start: slides.view.Frame, pub x: f32, pub y: f32 }
+
+// Build a rectangle from a corner that stays (`fx`, `fy`) and the way to the opposite corner.
+// A negative way points left or up. The rectangle stops at the edges of the picture.
+// With a ratio, the larger of the two ways decides.
+fn from_corner(fx: f32, fy: f32, way_x: f32, way_y: f32, src: slides.view.Extent, ratio: f32) -> slides.view.Frame {
+    let room_w = if way_x < 0.0 { fx } else { src.w - fx }
+    let room_h = if way_y < 0.0 { fy } else { src.h - fy }
+    let w = std.f32.min(std.f32.abs(way_x), room_w)
+    let h = std.f32.min(std.f32.abs(way_y), room_h)
+    if ratio > 0.0 {
+        w = std.f32.min(std.f32.max(w, h * ratio), std.f32.min(room_w, room_h * ratio))
+        h = w / ratio
+    }
+    slides.view.Frame { x: if way_x < 0.0 { fx - w } else { fx }, y: if way_y < 0.0 { fy - h } else { fy }, w, h }
+}
+
+// Move the left side (`across` -1) or the right side (1) by `dx`. The opposite side stays.
+// With a ratio, the height also changes, and the rectangle grows equally up and down.
+fn from_side(start: slides.view.Frame, across: f32, dx: f32, src: slides.view.Extent, ratio: f32) -> slides.view.Frame {
+    let end = start.x + start.w
+    let room = if across < 0.0 { end } else { src.w - start.x }
+    let w = std.f32.min(std.f32.max(start.w + across * dx, 1.0), room)
+    let (y, h) = (start.y, start.h)
+    if ratio > 0.0 {
+        let middle = start.y + start.h / 2.0
+        w = std.f32.min(w, 2.0 * std.f32.min(middle, src.h - middle) * ratio)
+        h = w / ratio
+        y = middle - h / 2.0
+    }
+    slides.view.Frame { x: if across < 0.0 { end - w } else { start.x }, y, w, h }
+}
+
+// Exchange the two axes. The code for the left and right sides then also works for the top and the bottom.
+fn flipped(f: slides.view.Frame) -> slides.view.Frame { slides.view.Frame { x: f.y, y: f.x, w: f.h, h: f.w } }
+
+// Move a side or a corner.
+fn move_edge(d: Drag, across: f32, down: f32, dx: f32, dy: f32, src: slides.view.Extent, ratio: f32) -> slides.view.Frame {
+    let s = d.start
+    if down == 0.0 { return from_side(s, across, dx, src, ratio) }
+    if across == 0.0 {
+        let turned_ratio = if ratio > 0.0 { 1.0 / ratio } else { 0.0 }
+        return flipped(from_side(flipped(s), down, dy, slides.view.Extent { w: src.h, h: src.w }, turned_ratio))
+    }
+    let fx = if across < 0.0 { s.x + s.w } else { s.x }
+    let fy = if down < 0.0 { s.y + s.h } else { s.y }
+    from_corner(fx, fy, across * s.w + dx, down * s.h + dy, src, ratio)
+}
+
+// Give the rectangle for the pointer place `x`, `y`.
+pub fn dragged(d: Drag, x: f32, y: f32, src: slides.view.Extent, ratio: f32) -> slides.view.Frame {
+    let (dx, dy) = (x - d.x, y - d.y)
+    match d.grip {
+        .Edge { across, down } => move_edge(d, across, down, dx, dy, src, ratio)
+        .Move => slides.view.Frame {
+            x: std.f32.clamp(d.start.x + dx, 0.0, std.f32.max(src.w - d.start.w, 0.0))
+            y: std.f32.clamp(d.start.y + dy, 0.0, std.f32.max(src.h - d.start.h, 0.0))
+            ..d.start
+        }
+        .Draw => {
+            let (fx, fy) = (std.f32.clamp(d.x, 0.0, src.w), std.f32.clamp(d.y, 0.0, src.h))
+            from_corner(fx, fy, x - fx, y - fy, src, ratio)
+        }
+    }
+}
+
+// Finish a drag. A new rectangle that is smaller than `least` in one direction was only a click.
+// Then the old rectangle comes back.
+pub fn finished(d: Drag, now: slides.view.Frame, least: f32) -> slides.view.Frame {
+    if d.grip == .Draw && (now.w < least || now.h < least) { d.start } else { now }
+}

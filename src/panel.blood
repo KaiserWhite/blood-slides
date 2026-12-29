@@ -125,15 +125,16 @@ fn plate(corners: ui.CornerShape, radius: f32) -> ui.Style {
 
 // ---------------------------------------------------------------- buttons
 
-// The look of a round button: its size, the size of its icon, and its color without and with the pointer on it.
+// The look of a round button: its size, the size of its icon, its color without and with the pointer on it,
+// and the color of the icon.
 @derive(Copy)
-struct Face { side: f32, icon: f32, bg: ui.Color, hover: ui.Color }
+struct Face { side: f32, icon: f32, bg: ui.Color, hover: ui.Color, ink: ui.Color }
 
 // Draw one round button with an icon.
 // `label` is the name for screen readers. The font size 0 keeps the name off the screen.
 fn icon_button(mut v: ui.View<Msg>, key: str, label: str, face: Face, paint: fn(mut ui.canvas.Ctx, slides.icons.Pen) -> (), move msg: Msg) {
     let side = face.side
-    let pen = slides.icons.pen(face.icon, icon_color())
+    let pen = slides.icons.pen(face.icon, face.ink)
     v.stack(key, fixed(side, side)) { mut v =>
         let look = v.style(ui.Style {
             font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), radius: side / 2.0
@@ -150,7 +151,7 @@ fn icon_button(mut v: ui.View<Msg>, key: str, label: str, face: Face, paint: fn(
 
 // Draw the open button in the middle of a window without a picture. src/main.blood calls this.
 fn draw_open_button(mut v: ui.View<Msg>) {
-    let face = Face { side: slides.controls.OPEN, icon: slides.controls.OPEN_ICON, bg: hover_color(), hover: pressed_color() }
+    let face = Face { side: slides.controls.OPEN, icon: slides.controls.OPEN_ICON, bg: hover_color(), hover: pressed_color(), ink: icon_color() }
     icon_button(mut v, "open", "Open a file", face, slides.icons.open, wish(.Open))
 }
 
@@ -158,7 +159,7 @@ fn draw_open_button(mut v: ui.View<Msg>) {
 
 // Draw one button of the toolbar.
 fn tool(mut v: ui.View<Msg>, key: str, label: str, paint: fn(mut ui.canvas.Ctx, slides.icons.Pen) -> (), move msg: Msg) {
-    let face = Face { side: slides.controls.BUTTON, icon: 18.0, bg: ui.Color.clear(), hover: hover_color() }
+    let face = Face { side: slides.controls.BUTTON, icon: 18.0, bg: ui.Color.clear(), hover: hover_color(), ink: icon_color() }
     icon_button(mut v, key, label, face, paint, move msg)
 }
 
@@ -176,9 +177,17 @@ fn draw_dock(s: State, mut v: ui.View<Msg>) {
         tool(mut v, "right", "Turn right", slides.icons.turn_right, Msg.Look { look: .Turn { count: 1 } })
         tool(mut v, "full", "Full screen", slides.icons.full, act(.Full))
         tool(mut v, "open", "Open a file", slides.icons.open, wish(.Open))
+        draw_edit_button(s, mut v)
         if slides.controls.shows_file_buttons(s.stage) { draw_file_tools(mut v) }
     }
     v.on_input { move e => block_press(e) }
+}
+
+// Draw the button for the edit panel (src/tools.blood). It is gray when the panel cannot open, for example for a GIF.
+fn draw_edit_button(s: State, mut v: ui.View<Msg>) {
+    let ink = if can_edit(s) { icon_color() } else { pressed_color() }
+    let face = Face { side: slides.controls.BUTTON, icon: 18.0, bg: ui.Color.clear(), hover: hover_color(), ink }
+    icon_button(mut v, "edit", "Edit a copy", face, slides.icons.edit, change(.Open))
 }
 
 // Draw the buttons for the file actions (src/actions.blood). The delete button stands apart at the right end.

@@ -9,6 +9,7 @@ pub shareable extern service Codec {
     fn wic_size(path: [u8], mut size: [u32]) -> i32 = "slides_wic_size";
     fn wic_decode(path: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "slides_wic_decode";
     fn thumb(path: [u8], w: u32, h: u32, mut out: [u8], mut size: [u32]) -> i32 = "slides_thumb";
+    fn photo_data(path: [u8], mut out: [u8], mut used: [u32]) -> i32 = "slides_wic_photo_data";
 }
 
 // The other C functions. Only the thread of the window can call them.
@@ -84,6 +85,19 @@ pub fn thumb(path: str, w: u32, h: u32) -> image.Image needs { Codec } {
     if code < 0 { return image.Image { w: 0, h: 0, pixels: [] } }
     pixels.truncate(size[0].to_u64() * size[1].to_u64() * 4)
     image.Image { w: size[0], h: size[1], pixels: move pixels }
+}
+
+// The room for the small JPEG with photo data: one EXIF block of 64 KB, and the color profile.
+const PHOTO_DATA_ROOM: u64 = 1_048_576
+
+// Get the photo data of a HEIC, RAW or TIFF file as a very small JPEG file (win/exif.c).
+// The result is empty after a failure. src/export.blood then makes a copy without photo data.
+pub fn photo_data(path: str) -> Vec<u8> needs { Codec } {
+    let bytes: Vec<u8> = Vec.filled(PHOTO_DATA_ROOM, 0u8)
+    let used: Vec<u32> = [0]
+    let code = Codec.photo_data(std.bytes.of_str(path), mut bytes, mut used)
+    bytes.truncate(if code < 0 { 0 } else { used[0].to_u64() })
+    bytes
 }
 
 // ---------------------------------------------------------------- drag and drop

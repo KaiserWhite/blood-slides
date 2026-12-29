@@ -50,18 +50,23 @@ static BOOL is_input(UINT message) {
 
 static BOOL is_open_key(WPARAM wp) { return wp == 'O' && GetKeyState(VK_CONTROL) < 0; }
 
+// F7 copies the file and F8 moves it.
+static BOOL is_send_key(WPARAM wp) { return wp == VK_F7 || wp == VK_F8; }
+
 // A dialog needs time to appear. A second Ctrl+O from that time must not open a second dialog,
 // and Escape must not close the program. So the window ignores all input until the dialog closes.
 // Our window stays active while the Windows shell asks a question about a file. After the answer, the next
 // file can be on the screen. So a file action from that time must not count: the user did not see its file.
 // Bit 30 marks a repeat of a held key. A held Delete key must not delete one file after the other.
 // A held Ctrl+O must not open one dialog after the other.
+// A held Escape closes the edit panel. Its repeat must not close the program.
 static BOOL is_blocked(UINT message, WPARAM wp, LPARAM lp) {
     if (busy == SLIDES_DIALOG) return is_input(message);
     if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) return busy;
     if (message != WM_KEYDOWN) return FALSE;
+    if (wp == VK_ESCAPE) return (lp & (1 << 30)) != 0;
     if (wp == VK_DELETE || is_open_key(wp)) return busy || (lp & (1 << 30)) != 0;
-    return busy && (wp == VK_F7 || wp == VK_F8);
+    return busy && is_send_key(wp);
 }
 
 void slides_set_busy(int32_t state) { busy = state; }

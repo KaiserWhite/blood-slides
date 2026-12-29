@@ -35,6 +35,13 @@ int32_t slides_wic_size(const uint8_t *path, size_t len, uint32_t *size, size_t 
 // Decode a picture file to `w` x `h` RGBA pixels in `out`. Return an HRESULT.
 int32_t slides_wic_decode(const uint8_t *path, size_t len, uint32_t w, uint32_t h, uint8_t *out, size_t out_len);
 
+// ---------------------------------------------------------------- exif.c (photo data of HEIC, RAW and TIFF)
+// The thread that saves a copy calls this function. It must not use shared data.
+
+// Write a very small JPEG file to `out`. It has the EXIF data and the color profile of the photo.
+// Write its length in bytes to `used`. Return an HRESULT.
+int32_t slides_wic_photo_data(const uint8_t *path, size_t len, uint8_t *out, size_t out_len, uint32_t *used, size_t used_len);
+
 // ---------------------------------------------------------------- thumb.c (Windows thumbnails)
 // Only the thread of the film strip calls this function.
 

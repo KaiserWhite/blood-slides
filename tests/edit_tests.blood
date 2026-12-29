@@ -1,0 +1,130 @@
+// Tests for src/edit.blood: the turn, the size, the limits and the name of the copy.
+namespace slides.edit
+
+fn photo_src() -> slides.view.Extent { slides.view.Extent { w: 6000.0, h: 4000.0 } }
+fn begun() -> Edit { start("photo.jpg", photo_src(), 0) }
+
+test "the first format is the format of the file, or JPEG" {
+    assert format_for("a.PNG") == .Png && format_for("a.webp") == .Webp && format_for("a.dib") == .Bmp
+    assert format_for("a.heic") == .Jpeg && format_for("a") == .Jpeg
+}
+
+test "the panel starts with the turn of the view and the whole picture" {
+    let e = start("a.jpg", slides.view.Extent { w: 40.0, h: 60.0 }, 1)
+    assert e.open && e.pose == slides.orient.Pose { turns: 1 }
+    assert result_size(e, slides.view.Extent { w: 40.0, h: 60.0 }) == (40, 60)
+}
+
+// Turn the numbers of a small picture with two poses, and with the joined pose. The result must be the same.
+test "a joined pose does the same as two poses" {
+    let pixels: Vec<u8> = []
+    for i in 0..24u64 { pixels.push(i.to_u8()) }
+    for a in 0..8u32 {
+        for b in 0..8u32 {
+            let first = slides.orient.Pose { mirror: a >= 4, turns: a % 4 }
+            let second = slides.orient.Pose { mirror: b >= 4, turns: b % 4 }
+            let half = slides.orient.turn_pixels(pixels, 3, 2, first)
+            assert half.pixels.len() == half.w.to_u64() * half.h.to_u64() * 4
+            let steps = slides.orient.turn_pixels(half.pixels, half.w, half.h, second)
+            let once = slides.orient.turn_pixels(pixels, 3, 2, joined(first, second))
+            assert steps.w == once.w && steps.pixels == once.pixels
+        }
+    }
+}
+
+test "a turn also turns the crop and the typed size" {
+    let e = begun()
+    e.crop = slides.view.Frame { x: 0.0, y: 0.0, w: 3000.0, h: 1000.0 }
+    type_in(mut e, photo_src(), .Width, .Some(600))
+    assert result_size(e, photo_src()) == (600, 200)
+    turn(mut e, photo_src(), slides.orient.Pose { turns: 1 })
+    let tall = slides.view.Extent { w: 4000.0, h: 6000.0 }
+    assert result_size(e, tall) == (200, 600)
+    assert slides.crop.area_of(e.crop, tall) == slides.crop.Area { x: 3000, y: 0, w: 1000, h: 3000 }
+}
+
+test "a square picture keeps the chosen shape after a turn" {
+    let src = slides.view.Extent { w: 900.0, h: 900.0 }
+    let e = start("a.jpg", src, 0)
+    choose_shape(mut e, src, .Sixteen)
+    let before = result_size(e, src)
+    turn(mut e, src, slides.orient.Pose { turns: 1 })
+    assert result_size(e, src) == before && before == (900, 506)
+}
+
+test "with a fixed shape, one side decides the other side" {
+    let e = begun()
+    type_in(mut e, photo_src(), .Width, .Some(1500))
+    assert result_size(e, photo_src()) == (1500, 1000) && shown(e, photo_src(), .Percent) == "25"
+    type_in(mut e, photo_src(), .Height, .Some(500))
+    assert result_size(e, photo_src()) == (750, 500) && shown(e, photo_src(), .Width) == "750"
+    type_in(mut e, photo_src(), .Percent, .Some(50))
+    assert result_size(e, photo_src()) == (3000, 2000)
+    // A new crop changes the height only.
+    type_in(mut e, photo_src(), .Width, .Some(800))
+    choose_shape(mut e, photo_src(), .Square)
+    assert result_size(e, photo_src()) == (800, 800)
+}
+
+test "without a fixed shape, both sides are free" {
+    let e = begun()
+    switch_lock(mut e, photo_src())
+    type_in(mut e, photo_src(), .Width, .Some(100))
+    assert result_size(e, photo_src()) == (100, 4000)
+    type_in(mut e, photo_src(), .Height, .Some(300))
+    assert result_size(e, photo_src()) == (100, 300)
+    // The width decides when the user turns the fixed shape on again.
+    switch_lock(mut e, photo_src())
+    assert result_size(e, photo_src()) == (100, 67)
+}
+
+test "a result has at least one pixel on each side" {
+    let e = begun()
+    e.crop = slides.view.Frame { x: 0.0, y: 0.0, w: 6000.0, h: 1.0 }
+    type_in(mut e, photo_src(), .Percent, .Some(1))
+    assert result_size(e, photo_src()) == (60, 1)
+}
+
+test "a text field keeps digits only" {
+    assert number_in("12a4") == .Some(124) && number_in("") == .None && number_in("px") == .None
+    assert number_in("007") == .Some(7) && number_in("1234567") == .Some(12345)
+}
+
+test "a number that is not legal stops the save and keeps the result" {
+    let e = begun()
+    type_in(mut e, photo_src(), .Quality, .Some(101))
+    assert e.quality == 90 && shown(e, photo_src(), .Quality) == "101"
+    assert problem(e, photo_src()) == "Type a number from 1 to 100."
+    type_in(mut e, photo_src(), .Width, .None)
+    assert shown(e, photo_src(), .Width) == "" && result_size(e, photo_src()) == (6000, 4000)
+    assert !problem(e, photo_src()).is_empty()
+    type_in(mut e, photo_src(), .Width, .Some(6000))
+    assert problem(e, photo_src()).is_empty()
+}
+
+test "a size that a format cannot store stops the save" {
+    let e = begun()
+    switch_lock(mut e, photo_src())
+    type_in(mut e, photo_src(), .Height, .Some(10))
+    type_in(mut e, photo_src(), .Width, .Some(16_385))
+    assert problem(e, photo_src()).is_empty()
+    e.format = .Webp
+    assert problem(e, photo_src()) == "Each side can have at most 16384 pixels."
+    e.format = .Png
+    type_in(mut e, photo_src(), .Height, .Some(9000))
+    assert problem(e, photo_src()) == "16385 x 9000 pixels are too many."
+}
+
+test "the name of the copy counts and does not repeat the mark" {
+    assert copy_name("photo.jpg", .Jpeg, 1) == "photo (edited).jpg"
+    assert copy_name("photo.jpg", .Jpeg, 2) == "photo (edited 2).jpg"
+    assert copy_name("my.holiday é.heic", .Webp, 1) == "my.holiday é (edited).webp"
+    assert copy_name("photo (edited).jpg", .Png, 1) == "photo (edited).png"
+    assert copy_name("photo (edited 12).jpg", .Jpeg, 3) == "photo (edited 3).jpg"
+}
+
+test "a name that only looks like a copy stays complete" {
+    assert copy_name("photo (edited by me).jpg", .Jpeg, 1) == "photo (edited by me) (edited).jpg"
+    assert copy_name("photo (edited) final.jpg", .Jpeg, 1) == "photo (edited) final (edited).jpg"
+    assert copy_name("noending", .Bmp, 1) == "noending (edited).bmp"
+}

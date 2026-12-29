@@ -13,28 +13,22 @@
 #include <stdlib.h>
 
 #include "native.h"
+#include "wic.h"
 
 // ---------------------------------------------------------------- open a file
-
-// The objects for one open file. `com` is the result of the COM start.
-typedef struct Picture {
-    HRESULT com;
-    IWICImagingFactory *factory;
-    IWICBitmapDecoder *decoder;
-    IWICBitmapFrameDecode *frame;
-} Picture;
+// win/wic.h describes `Picture` and the two functions. win/exif.c also uses them.
 
 // Release all objects of the file, and balance the COM start.
-static void close_picture(Picture *p) {
+void slides_close_picture(Picture *p) {
     if (p->frame) IWICBitmapFrameDecode_Release(p->frame);
     if (p->decoder) IWICBitmapDecoder_Release(p->decoder);
     if (p->factory) IWICImagingFactory_Release(p->factory);
     if (SUCCEEDED(p->com)) CoUninitialize();
 }
 
-// Open the file and get its first picture. The caller must call `close_picture`, also after an error.
+// Open the file and get its first picture. The caller must call `slides_close_picture`, also after an error.
 // The window already starts COM on its thread. A second start is legal, and `--probe-wic` has no window.
-static HRESULT open_picture(const uint8_t *path, size_t len, Picture *p) {
+HRESULT slides_open_picture(const uint8_t *path, size_t len, Picture *p) {
     ZeroMemory(p, sizeof(*p));
     p->com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     wchar_t *wide = slides_wide(path, len);
@@ -77,12 +71,12 @@ int32_t slides_wic_size(const uint8_t *path, size_t len, uint32_t *size, size_t 
     if (size_len < 3) return E_INVALIDARG;
     Picture p;
     UINT w = 0, h = 0;
-    HRESULT hr = open_picture(path, len, &p);
+    HRESULT hr = slides_open_picture(path, len, &p);
     if (SUCCEEDED(hr)) hr = IWICBitmapFrameDecode_GetSize(p.frame, &w, &h);
     size[0] = w;
     size[1] = h;
     size[2] = SUCCEEDED(hr) ? orientation_left(&p) : 1;
-    close_picture(&p);
+    slides_close_picture(&p);
     return hr;
 }
 
@@ -113,8 +107,8 @@ int32_t slides_wic_decode(const uint8_t *path, size_t len, uint32_t w, uint32_t 
     uint64_t need = (uint64_t)w * h * 4;
     if (need == 0 || need > UINT32_MAX || need > out_len) return E_INVALIDARG;
     Picture p;
-    HRESULT hr = open_picture(path, len, &p);
+    HRESULT hr = slides_open_picture(path, len, &p);
     if (SUCCEEDED(hr)) hr = copy_pixels(&p, w, h, out, (UINT)need);
-    close_picture(&p);
+    slides_close_picture(&p);
     return hr;
 }

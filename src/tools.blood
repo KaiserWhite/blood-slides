@@ -1,0 +1,381 @@
+// The edit panel in the window: it draws the panel and the crop rectangle, handles their messages, and starts a save.
+// This file belongs to the same namespace as src/main.blood, which has `State`, `Msg` and the main loop.
+// Related: src/edit.blood has the settings, src/crop.blood has the crop math, and src/export.blood makes the copy.
+// tests/tools_tests.blood tests this file. tests/edit_check.blood checks the panel in the real window.
+//
+// The preview needs no new picture in memory. The window shows the same screen-size photo with a different turn.
+// The panel uses text. The first text on the screen needs much memory (see DESIGN.md).
+namespace slides.main
+
+// ---------------------------------------------------------------- messages
+
+// What the user does with the panel. The places are window points.
+// `Turn` turns or flips the picture. `Grab`, `Pull` and `Drop` are a mouse drag on the crop rectangle.
+@derive(Copy)
+pub enum Change {
+    Open
+    Close
+    Turn { step: slides.orient.Pose }
+    Shape { shape: slides.crop.Shape }
+    Type { field: slides.edit.Field, number: Option<u32> }
+    Lock
+    Format { format: slides.edit.Format }
+    Grab { x: f32, y: f32 }
+    Pull { x: f32, y: f32 }
+    Drop
+    Save
+}
+
+fn change(c: Change) -> Msg { Msg.Edit { change: c } }
+
+// Bind `E`, with and without Caps Lock. The panel must be closed.
+fn bind_edit_key(mut v: ui.View<Msg>) {
+    let (small, large): (u32, u32) = (0x65, 0x45)
+    for ch in [small, large] { v.key(ui.KeyIn.Char { ch }, ui.Mods {}, change(.Open)) }
+}
+
+// Bind the keys of the open panel. All other keys of the program do nothing while it is open.
+// 0x73 is the letter `s`. `pkg/ui` gives the name `cmd` to the Ctrl key of Windows.
+fn bind_tool_keys(mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, change(.Close))
+    v.key(ui.KeyIn.Char { ch: 0x73 }, ui.Mods { cmd: true }, change(.Save))
+}
+
+// Change a pointer event into a message while the panel is open. The wheel does not zoom.
+fn tool_reply(e: ui.InputEvent, dragging: bool) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button, .. } if button == .Left => .Send(change(.Grab { x: e.x, y: e.y }))
+        .Move if dragging => .Send(change(.Pull { x: e.x, y: e.y }))
+        .Up { .. } | .Cancel if dragging => .Send(change(.Drop))
+        .Wheel { .. } => .Take
+        _ => .Pass
+    }
+}
+
+// ---------------------------------------------------------------- places
+
+// Sizes in points. `TOOLS_ROOM` is the empty space around the picture, so the user can take its edges.
+const TOOLS_W: f32 = 272.0
+const TOOLS_PAD: f32 = 16.0
+const TOOLS_ROOM: f32 = 24.0
+// A press takes an edge of the crop rectangle from this distance.
+const REACH: f32 = 10.0
+// A new rectangle must have at least this size. A smaller one was only a click.
+const LEAST: f32 = 6.0
+
+// Fit the picture in the space at the left of the panel.
+fn tool_camera(src: slides.view.Extent, stage: slides.view.Stage) -> slides.view.Camera {
+    let w = std.f32.max(stage.w - TOOLS_W - slides.controls.EDGE - 2.0 * TOOLS_ROOM, 48.0)
+    let h = std.f32.max(stage.h - 2.0 * TOOLS_ROOM, 48.0)
+    let cam = slides.view.settle(slides.view.Camera {}, src, slides.view.Stage { w, h, scale: stage.scale })
+    slides.view.Camera { x: cam.x + TOOLS_ROOM, y: cam.y + TOOLS_ROOM, ..cam }
+}
+
+// Place the picture after the window or the picture changed. src/main.blood calls this.
+fn place_picture(mut s: State) {
+    s.cam = if s.edit.open { tool_camera(s.src, s.stage) } else { slides.view.settle(s.cam, s.src, s.stage) }
+}
+
+// Give the turn of the pixels on the screen: the turn of the panel, or the turn of the view.
+fn shown_pose(s: State) -> slides.orient.Pose {
+    if s.edit.open { s.edit.pose } else { slides.orient.Pose { turns: s.turns } }
+}
+
+// ---------------------------------------------------------------- update
+
+// Report whether the panel can open. It needs a still picture on the screen.
+fn can_edit(s: State) -> bool { !s.picture.is_none() && !s.moving && s.problem.is_empty() && s.want == s.at && s.count > 0 }
+
+// Open the panel. The controls and a drag of the picture stop.
+fn open_tools(mut s: State) {
+    if s.edit.open || !can_edit(s) { return }
+    s.edit = slides.edit.start(s.name, s.src, s.turns)
+    s.held = false
+    s.desk.shown = false
+    place_picture(mut s)
+}
+
+// Close the panel. The picture gets the turn that it had before.
+fn close_tools(mut s: State) {
+    if slides.orient.swaps(s.edit.pose) != (s.turns % 2 == 1) { s.src = slides.view.Extent { w: s.src.h, h: s.src.w } }
+    s.edit = slides.edit.Edit {}
+    s.cam = slides.view.settle(slides.view.Camera {}, s.src, s.stage)
+}
+
+// Turn or flip the picture in the panel. `refresh` in src/main.blood then turns the pixels.
+fn turn_in_tools(mut s: State, step: slides.orient.Pose) {
+    slides.edit.turn(mut s.edit, s.src, step)
+    s.src = slides.orient.turned_size(s.src, step)
+    place_picture(mut s)
+}
+
+// Change a window point into a pixel of the picture.
+fn pixel_at(s: State, x: f32, y: f32) -> (f32, f32) { ((x - s.cam.x) / s.cam.zoom, (y - s.cam.y) / s.cam.zoom) }
+
+// Handle the mouse drag on the crop rectangle.
+fn drag_crop(mut s: State, c: Change) {
+    match c {
+        .Grab { x, y } => {
+            let (px, py) = pixel_at(s, x, y)
+            let grip = slides.crop.grip_at(s.edit.crop, s.src, px, py, REACH / s.cam.zoom)
+            s.edit.drag = .Some(slides.crop.Drag { grip, start: s.edit.crop, x: px, y: py })
+            s.edit.typed = .Nothing
+        }
+        .Pull { x, y } => {
+            let .Some(drag) = s.edit.drag else { return }
+            let (px, py) = pixel_at(s, x, y)
+            s.edit.crop = slides.crop.dragged(drag, px, py, s.src, slides.crop.ratio_of(s.edit.shape, s.src))
+        }
+        _ => {
+            if s.edit.drag is .Some(drag) { s.edit.crop = slides.crop.finished(drag, s.edit.crop, LEAST / s.cam.zoom) }
+            s.edit.drag = .None
+        }
+    }
+}
+
+// Handle one message of the panel. While a save runs, the panel does not change.
+fn do_change(mut s: State, c: Change) {
+    if c is .Open { return open_tools(mut s) }
+    if s.edit.open && !s.edit.busy { change_tools(mut s, c) }
+}
+
+// Handle one message of the open panel.
+fn change_tools(mut s: State, c: Change) {
+    match c {
+        .Close => close_tools(mut s)
+        .Turn { step } => turn_in_tools(mut s, step)
+        .Shape { shape } => slides.edit.choose_shape(mut s.edit, s.src, shape)
+        .Type { field, number } => slides.edit.type_in(mut s.edit, s.src, field, number)
+        .Lock => slides.edit.switch_lock(mut s.edit, s.src)
+        .Format { format } => {
+            s.edit.format = format
+            s.edit.typed = .Nothing
+        }
+        .Save => { s.edit.save = slides.edit.problem(s.edit, s.src).is_empty() }
+        _ => drag_crop(mut s, c)
+    }
+}
+
+// ---------------------------------------------------------------- save
+
+// Describe the work for the thread.
+fn order_of(media: Media, s: State) -> slides.export.Order {
+    let (w, h) = slides.edit.result_size(s.edit, s.src)
+    slides.export.Order {
+        path: media.path.clone(), head: media.head, pose: s.edit.pose, area: slides.crop.area_of(s.edit.crop, s.src)
+        w, h, format: s.edit.format, quality: s.edit.quality
+    }
+}
+
+// Make the copy on a new thread. The window draws and moves during this time, and the panel shows "Saving".
+// `alive` becomes false when the user closes the window. The save then still finishes.
+fn save_copy(order: slides.export.Order, mut alive: bool, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> slides.export.Saved needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost, slides.native.Codec } {
+    let result = slides.export.Saved.Failed { text: "" }
+    scope {
+        let work = fork { slides.export.run(order) }
+        while alive && !work.is_finished() { alive = turn(mut r, mut s) }
+        result = work.join_ok()
+    }
+    result
+}
+
+// Do a save that the user asked for. The main loop calls this after each turn.
+// After a success, the new file is in the list and on the screen. After a failure, the panel stays open.
+// The result is false when the user closed the window.
+fn serve_edit(mut shelf: Shelf, jobs: std.sync.Channel<slides.neighbors.Job>, done: std.sync.Channel<slides.neighbors.Photo>, mut media: Media, mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    if !s.edit.save { return true }
+    s.edit.save = false
+    if media.path.is_empty() { return true }
+    s.edit.busy = true
+    r.invalidate(ui.app.MAIN)
+    let alive = true
+    let result = save_copy(order_of(media, s), mut alive, mut r, mut s)
+    s.edit.busy = false
+    r.invalidate(ui.app.MAIN)
+    match result {
+        .Done { path } if alive => open_path(path, mut shelf, jobs, done, mut media, mut r, mut s)
+        .Failed { text } => slides.native.tell(text)
+        _ => {}
+    }
+    alive
+}
+
+// Wake the main loop while a save runs, so it sees the end of the save.
+fn set_save_timer(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    if s.edit.busy { sh.at("save", std.perf.now_ns() + 25_000_000, act(.Tock)) }
+}
+
+// ---------------------------------------------------------------- crop rectangle
+
+// The dark color over the parts that the crop removes, and the lines of the rectangle.
+fn shade_color() -> ui.Color { ui.Color.srgb(10, 10, 12, 0.66) }
+
+// Fill a rectangle with one line. The line is as wide as the rectangle is high.
+// Two triangles would leave a thin bright line where they meet.
+fn fill(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if x1 <= x0 || y1 <= y0 { return }
+    let middle = (y0 + y1) / 2.0
+    c.line(ui.canvas.Pt { x: x0, y: middle }, ui.canvas.Pt { x: x1, y: middle }, ui.canvas.StrokeStyle { width: y1 - y0, ink: shade_color() })
+}
+
+fn stroke(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, alpha: f32) {
+    let line = ui.canvas.StrokeStyle { width, ink: ui.Color.srgb(250, 250, 250, alpha) }
+    c.line(ui.canvas.Pt { x: x0, y: y0 }, ui.canvas.Pt { x: x1, y: y1 }, line)
+}
+
+// Make the parts outside the rectangle dark. `p` is the picture and `f` is the rectangle, both in window points.
+fn paint_shade(mut c: ui.canvas.Ctx, p: slides.view.Frame, f: slides.view.Frame) {
+    fill(mut c, p.x, p.y, p.x + p.w, f.y)
+    fill(mut c, p.x, f.y + f.h, p.x + p.w, p.y + p.h)
+    fill(mut c, p.x, f.y, f.x, f.y + f.h)
+    fill(mut c, f.x + f.w, f.y, p.x + p.w, f.y + f.h)
+}
+
+// Draw the border, the lines at each third, and a thick mark at each corner.
+fn paint_lines(mut c: ui.canvas.Ctx, f: slides.view.Frame) {
+    let (right, bottom) = (f.x + f.w, f.y + f.h)
+    for y in [f.y, bottom] { stroke(mut c, f.x, y, right, y, 1.0, 0.9) }
+    for x in [f.x, right] { stroke(mut c, x, f.y, x, bottom, 1.0, 0.9) }
+    for step in [1.0f32, 2.0f32] {
+        let part = step / 3.0
+        stroke(mut c, f.x, f.y + f.h * part, right, f.y + f.h * part, 1.0, 0.3)
+        stroke(mut c, f.x + f.w * part, f.y, f.x + f.w * part, bottom, 1.0, 0.3)
+    }
+    let long = std.f32.min(18.0, std.f32.min(f.w, f.h) / 3.0)
+    for (x, way_x) in [(f.x, 1.0f32), (right, -1.0f32)] {
+        for (y, way_y) in [(f.y, 1.0f32), (bottom, -1.0f32)] {
+            stroke(mut c, x - way_x * 1.5, y, x + way_x * long, y, 3.0, 1.0)
+            stroke(mut c, x, y - way_y * 1.5, x, y + way_y * long, 3.0, 1.0)
+        }
+    }
+}
+
+// Draw the crop rectangle over the whole window.
+fn draw_crop(s: State, mut v: ui.View<Msg>) {
+    let picture = slides.view.frame_of(s.cam, s.src)
+    let (crop, zoom) = (s.edit.crop, s.cam.zoom)
+    let f = slides.view.Frame { x: picture.x + crop.x * zoom, y: picture.y + crop.y * zoom, w: crop.w * zoom, h: crop.h * zoom }
+    v.canvas_static("crop", ui.Size { w: s.stage.w, h: s.stage.h }) { mut c =>
+        paint_shade(mut c, picture, f)
+        paint_lines(mut c, f)
+    }
+}
+
+// ---------------------------------------------------------------- parts of the panel
+
+fn small_font() -> ui.Font { ui.Font { size_pt: 12.0, tabular_digits: true } }
+fn center_font() -> ui.Font { ui.Font { align: .Center, ..small_font() } }
+
+// Write the name of a group of controls.
+fn caption(mut v: ui.View<Msg>, text: str) {
+    v.text(text, text, v.style(ui.Style { color: .Some(message_color()), font: small_font() }))
+}
+
+// Draw a button with a word. A chosen button is red. DESIGN.md allows the red color for a chosen item only.
+fn chip(mut v: ui.View<Msg>, word: str, chosen: bool, move msg: Msg) {
+    let look = v.style(ui.Style {
+        font: center_font(), color: .Some(icon_color()), radius: 6.0
+        bg: .Some(if chosen { accent() } else { hover_color() }), hover_bg: .Some(if chosen { accent() } else { pressed_color() })
+    })
+    v.button_box(word, word, .Fill, .Fixed { pt: 30.0 }, look, move msg)
+    v.describe_radio(chosen)
+}
+
+// Draw a number field with its unit.
+fn number_field(mut v: ui.View<Msg>, s: State, field: slides.edit.Field, label: str, unit: str) {
+    let look = v.style(ui.Style {
+        font: small_font(), color: .Some(icon_color()), bg: .Some(stage_color()), border: .Some(pressed_color()), border_w: 1.0
+        radius: 6.0, pad: ui.Insets { left: 8.0, right: 4.0 }
+    })
+    v.row(label, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: look }
+        v.field("number", label, slides.edit.shown(s.edit, s.src, field), spec) { move text =>
+            change(.Type { field, number: slides.edit.number_in(text) })
+        }
+        caption(mut v, unit)
+    }
+}
+
+const ROW: ui.Box = ui.Box { gap: 6.0, align: .Center }
+
+// A message that turns the picture. First it can mirror left to right, then it turns right `turns` times.
+fn turn_by(mirror: bool, turns: u32) -> Msg { change(.Turn { step: slides.orient.Pose { mirror, turns } }) }
+
+// The four turns: left, right, and the two mirror pictures. A flip from top to bottom is a mirror and a half turn.
+fn draw_turns(mut v: ui.View<Msg>) {
+    v.row("turns", ROW) { mut v =>
+        tool(mut v, "left", "Turn left", slides.icons.turn_left, turn_by(false, 3))
+        tool(mut v, "right", "Turn right", slides.icons.turn_right, turn_by(false, 1))
+        tool(mut v, "across", "Flip left to right", slides.icons.flip_across, turn_by(true, 0))
+        tool(mut v, "down", "Flip top to bottom", slides.icons.flip_down, turn_by(true, 2))
+    }
+}
+
+fn draw_shapes(s: State, mut v: ui.View<Msg>) {
+    caption(mut v, "Crop")
+    v.row("shapes", ROW) { mut v =>
+        for (word, shape) in [("Free", slides.crop.Shape.Free), ("Original", .Original)] {
+            chip(mut v, word, s.edit.shape == shape, change(.Shape { shape }))
+        }
+    }
+    v.row("ratios", ROW) { mut v =>
+        for (word, shape) in [("1:1", slides.crop.Shape.Square), ("4:3", .Four), ("16:9", .Sixteen)] {
+            chip(mut v, word, s.edit.shape == shape, change(.Shape { shape }))
+        }
+    }
+}
+
+fn draw_size(s: State, mut v: ui.View<Msg>) {
+    caption(mut v, "Size")
+    v.row("sides", ROW) { mut v =>
+        number_field(mut v, s, .Width, "Width", "x")
+        number_field(mut v, s, .Height, "Height", "px")
+    }
+    v.row("percent", ROW) { mut v =>
+        number_field(mut v, s, .Percent, "Percent", "%")
+        chip(mut v, "Keep shape", s.edit.lock, change(.Lock))
+    }
+}
+
+fn draw_formats(s: State, mut v: ui.View<Msg>) {
+    caption(mut v, "Format")
+    v.row("formats", ROW) { mut v =>
+        for (word, format) in [("JPEG", slides.edit.Format.Jpeg), ("PNG", .Png), ("BMP", .Bmp), ("WebP", .Webp)] {
+            chip(mut v, word, s.edit.format == format, change(.Format { format }))
+        }
+    }
+    if s.edit.format == .Jpeg { number_field(mut v, s, .Quality, "Quality", "quality, 1 to 100") }
+}
+
+// The size of the result, or the reason why a save is not possible, and the two buttons.
+fn draw_result(s: State, mut v: ui.View<Msg>) {
+    let (w, h) = slides.edit.result_size(s.edit, s.src)
+    let problem = slides.edit.problem(s.edit, s.src)
+    let text = if problem.is_empty() { "Result: $w x $h pixels" } else { problem }
+    v.text("result", text, v.style(ui.Style { color: .Some(icon_color()), font: small_font() }))
+    v.row("ends", ROW) { mut v =>
+        chip(mut v, "Cancel", false, change(.Close))
+        chip(mut v, if s.edit.busy { "Saving" } else { "Save copy" }, false, change(.Save))
+    }
+}
+
+// Draw the panel at the right side of the window. A low window scrolls the panel.
+fn draw_card(s: State, mut v: ui.View<Msg>) {
+    let look = v.style(ui.Style { fade_enter: false, fade_exit: false, ..plate(.Rounded, 10.0) })
+    let size = ui.Box { w: .Fixed { pt: TOOLS_W }, h: .Hug, max_h: s.stage.h - 2.0 * slides.controls.EDGE, style: look }
+    v.scroll("card", ui.Box { gap: 10.0, pad: ui.Insets.all(TOOLS_PAD), ..size }) { mut v =>
+        draw_turns(mut v)
+        draw_shapes(s, mut v)
+        draw_size(s, mut v)
+        draw_formats(s, mut v)
+        draw_result(s, mut v)
+    }
+    v.on_input { move e => block_press(e) }
+}
+
+// Draw the crop rectangle and the panel. src/main.blood calls this in place of the other controls.
+fn draw_tools(s: State, mut v: ui.View<Msg>) {
+    draw_crop(s, mut v)
+    let pad = ui.Insets { right: slides.controls.EDGE }
+    v.row("tools", ui.Box { h: .Fill, align: .Center, justify: .End, pad }) { mut v => draw_card(s, mut v) }
+}

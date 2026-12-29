@@ -1,0 +1,260 @@
+// The state of the edit panel: turn, crop, size and format of the copy, and the name of the new file.
+// Every function here is pure. `src` is always the size of the picture after the turn of the user.
+// The steps have a fixed order: turn, crop, resize.
+// Related: src/crop.blood has the crop math. src/tools.blood draws the panel. src/export.blood makes the copy.
+// tests/edit_tests.blood tests this file.
+namespace slides.edit
+
+// ---------------------------------------------------------------- state
+
+// The kinds of file that the program can write.
+@derive(Copy, Eq, Show)
+pub enum Format { Jpeg, Png, Bmp, Webp }
+
+// What decides the size of the result. With `Width` or `Height`, the crop decides the other side.
+@derive(Copy, Eq, Show)
+pub enum By { Percent, Width, Height, Both }
+
+// The text fields of the panel.
+@derive(Copy, Eq, Show)
+pub enum Field { Nothing, Width, Height, Percent, Quality }
+
+// The panel. `open` is true while it shows, and `busy` is true while a save runs. `save` asks the main loop for a save.
+// `pose` is the turn of the user, counted from the upright picture.
+// `lock` keeps the shape. `typed` is the field that the user changed last, and `number` is the text in it.
+// The other fields show calculated values.
+pub struct Edit {
+    pub open: bool = false
+    pub busy: bool = false
+    pub save: bool = false
+    pub pose: slides.orient.Pose = slides.orient.Pose {}
+    pub shape: slides.crop.Shape = .Free
+    pub crop: slides.view.Frame = slides.view.Frame { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub drag: Option<slides.crop.Drag> = .None
+    pub by: By = .Percent
+    pub percent: u32 = 100
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub lock: bool = true
+    pub format: Format = .Jpeg
+    pub quality: u32 = 90
+    pub typed: Field = .Nothing
+    pub number: Option<u32> = .None
+}
+
+// Open the panel for the file `name`. The turn on the screen is the first turn of the copy.
+pub fn start(name: str, src: slides.view.Extent, turns: u32) -> Edit {
+    Edit { open: true, pose: slides.orient.Pose { turns }, crop: slides.crop.whole(src), format: format_for(name) }
+}
+
+// ---------------------------------------------------------------- turn and crop
+
+// Give the pose for "first `a`, then `b`". A mirror changes the direction of the turns before it.
+pub fn joined(a: slides.orient.Pose, b: slides.orient.Pose) -> slides.orient.Pose {
+    let before = if b.mirror { (4 - a.turns % 4) % 4 } else { a.turns % 4 }
+    slides.orient.turned(slides.orient.Pose { mirror: a.mirror != b.mirror, turns: before }, b.turns)
+}
+
+// Turn or flip the picture. The crop and the size move with it. `src` is the size before this step.
+pub fn turn(mut e: Edit, src: slides.view.Extent, step: slides.orient.Pose) {
+    let next = slides.orient.turned_size(src, step)
+    e.pose = joined(e.pose, step)
+    e.crop = slides.crop.turned(e.crop, src, step)
+    e.typed = .Nothing
+    if slides.orient.swaps(step) {
+        std.mem.swap(mut e.w, mut e.h)
+        e.by = match e.by { .Width => .Height, .Height => .Width, same => same }
+    }
+    // A square picture has the same shape after a turn, but its crop does not.
+    let ratio = slides.crop.ratio_of(e.shape, next)
+    if ratio > 0.0 && std.f32.abs(e.crop.w - e.crop.h * ratio) > 1.0 { e.crop = slides.crop.shaped(e.crop, next, ratio) }
+}
+
+// Choose a shape for the crop.
+pub fn choose_shape(mut e: Edit, src: slides.view.Extent, shape: slides.crop.Shape) {
+    e.shape = shape
+    e.crop = slides.crop.shaped(e.crop, src, slides.crop.ratio_of(shape, src))
+    e.typed = .Nothing
+}
+
+// ---------------------------------------------------------------- size
+
+// The largest number that a user can type for a side.
+pub const MAX_SIDE: u32 = 99_999
+pub const MAX_PERCENT: u32 = 1000
+
+// Calculate `value` * `top` / `bottom`, rounded. The result is from 1 to MAX_SIDE.
+fn scaled(value: u32, top: u32, bottom: u32) -> u32 {
+    let (up, down) = (top.to_u64(), std.num.max(bottom.to_u64(), 1))
+    std.num.clamp((value.to_u64() * up + down / 2) / down, 1, MAX_SIDE.to_u64()).to_u32()
+}
+
+// Give the width and the height of the result.
+pub fn result_size(e: Edit, src: slides.view.Extent) -> (u32, u32) {
+    let area = slides.crop.area_of(e.crop, src)
+    match e.by {
+        .Percent => (scaled(area.w, e.percent, 100), scaled(area.h, e.percent, 100))
+        .Width => (e.w, scaled(e.w, area.h, area.w))
+        .Height => (scaled(e.h, area.w, area.h), e.h)
+        .Both => (e.w, e.h)
+    }
+}
+
+fn set_sides(mut e: Edit, w: u32, h: u32) {
+    e.w = w
+    e.h = h
+}
+
+// Keep the shape of the crop, or let the user choose the width and the height.
+// The size on the screen stays. After "keep", the width decides.
+pub fn switch_lock(mut e: Edit, src: slides.view.Extent) {
+    let (w, h) = result_size(e, src)
+    e.lock = !e.lock
+    e.typed = .Nothing
+    if e.lock && e.by == .Both { e.by = .Width }
+    if !e.lock { e.by = .Both }
+    set_sides(mut e, w, h)
+}
+
+// ---------------------------------------------------------------- text fields
+
+// Read the number in a text field. Other characters do not count, and at most 5 digits count.
+// A field without a digit gives nothing.
+pub fn number_in(text: str) -> Option<u32> {
+    let value: u32 = 0
+    let digits: u64 = 0
+    for i in 0..text.len() {
+        let ch = text.byte(i)
+        if ch < 0x30 || ch > 0x39 || digits == 5 { continue }
+        value = value * 10 + (ch - 0x30).to_u32()
+        digits += 1
+    }
+    if digits == 0 { .None } else { .Some(value) }
+}
+
+// The largest legal number of a field. The smallest is 1.
+fn most_of(field: Field) -> u32 {
+    match field { .Percent => MAX_PERCENT, .Quality => 100, _ => MAX_SIDE }
+}
+
+fn is_legal(field: Field, number: Option<u32>) -> bool {
+    if number is .Some(n) { n >= 1 && n <= most_of(field) } else { false }
+}
+
+// Store what the user typed. A number that is not legal stays in the field, but it does not change the result.
+pub fn type_in(mut e: Edit, src: slides.view.Extent, field: Field, number: Option<u32>) {
+    let (w, h) = result_size(e, src)
+    e.typed = field
+    e.number = number
+    if !is_legal(field, number) { return }
+    let n = number ?? 1
+    match field {
+        .Width => {
+            set_sides(mut e, n, h)
+            e.by = if e.lock { .Width } else { .Both }
+        }
+        .Height => {
+            set_sides(mut e, w, n)
+            e.by = if e.lock { .Height } else { .Both }
+        }
+        .Percent => {
+            e.by = .Percent
+            e.percent = n
+        }
+        .Quality => { e.quality = n }
+        .Nothing => {}
+    }
+}
+
+// Calculate the value of a field. The percent value compares the width of the result with the width of the crop.
+fn value_of(e: Edit, src: slides.view.Extent, field: Field) -> u32 {
+    let (w, h) = result_size(e, src)
+    match field {
+        .Width => w
+        .Height => h
+        .Percent => if e.by == .Percent { e.percent } else { scaled(w, 100, slides.crop.area_of(e.crop, src).w) }
+        _ => e.quality
+    }
+}
+
+// Give the text of a field.
+pub fn shown(e: Edit, src: slides.view.Extent, field: Field) -> str {
+    if e.typed != field { return "${value_of(e, src, field)}" }
+    if e.number is .Some(n) { "$n" } else { "" }
+}
+
+// ---------------------------------------------------------------- limits
+
+// The longest side that a format can store.
+fn side_limit(format: Format) -> u32 {
+    match format { .Webp => image.WEBP_MAX_DIMENSION, .Jpeg => 65_535, _ => MAX_SIDE }
+}
+
+// Explain why the program cannot save now. An empty text means that it can.
+pub fn problem(e: Edit, src: slides.view.Extent) -> str {
+    if e.typed != .Nothing && !is_legal(e.typed, e.number) { return "Type a number from 1 to ${most_of(e.typed)}." }
+    let (w, h) = result_size(e, src)
+    let limit = side_limit(e.format)
+    if w > limit || h > limit { return "Each side can have at most $limit pixels." }
+    if w.to_u64() * h.to_u64() > image.MAX_RASTER_PIXELS { return "$w x $h pixels are too many." }
+    ""
+}
+
+// ---------------------------------------------------------------- format and name
+
+// The file name ending of a format.
+pub fn ending_of(format: Format) -> str {
+    match format { .Jpeg => "jpg", .Png => "png", .Bmp => "bmp", .Webp => "webp" }
+}
+
+// The formats without transparency. They get a white background.
+pub fn is_flat(format: Format) -> bool { format == .Jpeg || format == .Bmp }
+
+// Choose the first format for a file. A file that the program cannot write becomes a JPEG.
+pub fn format_for(name: str) -> Format {
+    let small = std.text.ascii_lower_str(std.path.extension_in(.Windows, name) ?? "")
+    match small {
+        "png" => .Png
+        "bmp" | "dib" => .Bmp
+        "webp" => .Webp
+        _ => .Jpeg
+    }
+}
+
+// Remove the ending of a file name.
+fn stem_of(name: str) -> str {
+    let ending = std.path.extension_in(.Windows, name) ?? ""
+    if ending.is_empty() { return name.clone() }
+    let stem = name[0..name.len() - ending.len() - 1]
+    stem.clone()
+}
+
+// Report whether `text` is what follows " (edited" in the name of a copy: ")", or a space, digits and ")".
+fn is_copy_end(text: str) -> bool {
+    if text == ")" { return true }
+    if text.len() < 3 || !text.starts_with(" ") || !text.ends_with(")") { return false }
+    for i in 1..text.len() - 1 { if text.byte(i) < 0x30 || text.byte(i) > 0x39 { return false } }
+    true
+}
+
+const MARK: str = " (edited"
+
+// Remove the mark of an earlier copy. So a copy of `photo (edited).jpg` becomes `photo (edited 2).jpg`.
+fn plain_stem(stem: str) -> str {
+    let from: u64 = 0
+    while (try stem.find_from(MARK, from)) is .Ok(at) {
+        if at > 0 && is_copy_end(stem[at + MARK.len()..stem.len()]) {
+            let plain = stem[0..at]
+            return plain.clone()
+        }
+        from = at + 1
+    }
+    stem.clone()
+}
+
+// Give the name of copy number `n`, for example `photo (edited).jpg` and `photo (edited 2).jpg`.
+pub fn copy_name(name: str, format: Format, n: u64) -> str {
+    let stem = plain_stem(stem_of(name))
+    let count = if n < 2 { "" } else { " $n" }
+    "$stem$MARK$count).${ending_of(format)}"
+}

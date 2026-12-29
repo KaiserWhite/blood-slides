@@ -30,13 +30,26 @@ Windows needs its own codecs for HEIC and RAW. The Microsoft Store has them: "HE
 | Double click | Change between fit and 100% |
 | `0`, `1` | Fit, 100% |
 | `R`, `Shift+R` | Turn the view right or left. The file does not change. |
+| `E` | Edit a copy: turn, crop, resize, change the format |
 | `F` | Keep the film strip visible |
 | F11 | Full screen |
 | Delete | Move the file to the Recycle Bin |
 | F7 | Copy the file to a folder |
 | F8 | Move the file to a folder |
 | `Ctrl+C` | Put the file on the clipboard |
-| Escape | Close |
+| Escape | Close the edit panel, or the program |
 
 Move the mouse to see the toolbar and the film strip.
 You can also drop a file on the window.
+
+## Edit a copy
+Press `E` or the crop button in the toolbar. The panel works for still pictures only.
+1. Turn or flip the picture.
+2. Drag on the picture to crop it. Drag a corner, an edge or the middle to change the crop. The shapes are free, original, 1:1, 4:3 and 16:9.
+3. Type a width, a height or a percent value. "Keep shape" calculates the other side.
+4. Choose JPEG, PNG, BMP or WebP. JPEG has a quality from 1 to 100.
+5. Press `Ctrl+S` or "Save copy". Press Escape or "Cancel" to stop without a copy.
+
+The copy is a new file next to the original: `photo (edited).jpg`, then `photo (edited 2).jpg`. The original never changes, and a copy never replaces a file.
+A JPEG copy keeps the camera data, the place and the color profile. The other formats do not keep them.
+JPEG and BMP cannot be transparent, so transparent parts become white.

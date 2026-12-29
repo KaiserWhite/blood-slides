@@ -1,0 +1,322 @@
+// A check program for the edit panel. It opens the real window, clicks and types in the panel, and saves copies.
+// tools/edit.py makes the test files, builds and starts this program, and compares the copies with another decoder:
+//   uvx --with pillow python tools/edit.py
+// `npm test` does not run it, because it needs a screen. It writes files only in the folder that you give.
+//
+// tools/edit.py reads these lines of the output:
+// - "memory <name>": measure the private bytes now.
+// - "peak <name>" and "peak end": measure the largest private bytes between the two lines.
+// - "answer <text>": close the message that comes next. The message must have this text.
+// - "copy <original>|<new file>|<numbers>": compare the copy. `say_copy` explains the numbers.
+namespace slides.edit_check
+
+// ---------------------------------------------------------------- the program under test
+
+// The state of the program, and the number of wrong results. The folder `root` has the test files.
+struct Bench {
+    s: slides.main.State = slides.main.State {}
+    media: slides.main.Media = slides.main.Media {}
+    shelf: slides.main.Shelf = slides.main.Shelf {}
+    root: str
+    bad: u64 = 0
+}
+
+// The queues between the threads (see src/main.blood, `show`).
+struct Lines {
+    jobs: std.sync.Channel<slides.neighbors.Job>
+    done: std.sync.Channel<slides.neighbors.Photo>
+    orders: std.sync.Channel<slides.strip.Job>
+    thumbs: std.sync.Channel<slides.strip.Done>
+}
+
+// Run the main loop for `ms` milliseconds. A save or a message makes this time longer.
+fn spin(ms: u64, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    let end = std.perf.now_ns() + ms * 1_000_000
+    while std.perf.now_ns() < end {
+        let _ = slides.main.serve_edit(mut b.shelf, q.jobs, q.done, mut b.media, mut r, mut b.s)
+        slides.main.prepare(mut b.shelf, q.jobs, q.done, mut b.media, mut r, mut b.s)
+        slides.main.serve_strip(b.shelf.folder, q.orders, q.thumbs, mut r, mut b.s)
+        r.wake_now()
+        let _ = slides.main.turn(mut r, mut b.s)
+        std.sys.Clock.sleep(std.time.Duration { ns: 4_000_000 })
+    }
+}
+
+// ---------------------------------------------------------------- input
+
+fn send(kind: u32, mods: u32, x: i32, y: i32, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { ui.WindowHost } {
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.post_event(kind, mods, x, y) }
+}
+
+// Send a mouse event to a place in window points.
+fn mouse(kind: u32, x: f32, y: f32, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    send(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32(), mut r)
+    spin(30, mut b, q, mut r)
+}
+
+// Drag the mouse from one place to another place.
+fn drag(x0: f32, y0: f32, x1: f32, y1: f32, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    mouse(ui.engine.EV_MOVE, x0, y0, mut b, q, mut r)
+    mouse(ui.engine.EV_DOWN, x0, y0, mut b, q, mut r)
+    mouse(ui.engine.EV_MOVE, (x0 + x1) / 2.0, (y0 + y1) / 2.0, mut b, q, mut r)
+    mouse(ui.engine.EV_MOVE, x1, y1, mut b, q, mut r)
+    mouse(ui.engine.EV_UP, x1, y1, mut b, q, mut r)
+}
+
+// Find the middle of a control of the panel. A second layout without a window calculates it.
+fn middle(s: slides.main.State, group: str, name: str, part: str) -> (f32, f32) {
+    let scene = ui.Scene.new<slides.main.Msg>(s.stage.w, s.stage.h)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => slides.main.draw(s, mut v) }
+    let id = ui.key("window").child("tools").child("card").child(group).child(name)
+    let box = scene.rect_of(if part.is_empty() { id } else { id.child(part) }) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    (box.x + box.w / 2.0, box.y + box.h / 2.0)
+}
+
+// Click a control of the panel. `part` is the inner part of a turn button or a text field, or empty.
+fn click(group: str, name: str, part: str, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    let (x, y) = middle(b.s, group, name, part)
+    drag(x, y, x, y, mut b, q, mut r)
+}
+
+// Click a text field, select its text and type a number.
+fn fill_in(group: str, name: str, digits: str, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    click(group, name, "number", mut b, q, mut r)
+    // 0x61 is the letter `a`. The number 1 is the Ctrl key.
+    send(ui.engine.EV_KEY, 1, 0x61, 0, mut r)
+    spin(30, mut b, q, mut r)
+    for i in 0..digits.len() {
+        send(ui.engine.EV_TEXT, 0, 0, digits.byte(i).to_i32(), mut r)
+        spin(30, mut b, q, mut r)
+    }
+}
+
+// ---------------------------------------------------------------- results
+
+fn say(text: str) needs { std.sys.Host } { std.sys.Stdio.eprintln(text) }
+
+fn judge(name: str, good: bool, mut b: Bench) needs { std.sys.Host } {
+    if !good { b.bad += 1 }
+    let (w, h) = if b.s.edit.open { slides.edit.result_size(b.s.edit, b.s.src) } else { (0u32, 0u32) }
+    say("${if good { "ok  " } else { "BAD " }} $name: title '${b.s.title}', panel ${b.s.edit.open}, result $w x $h, problem '${b.s.problem}'")
+}
+
+fn shoot(name: str, b: Bench, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { ui.WindowHost } {
+    let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot("${b.root}\\shots\\$name.png") }
+}
+
+// Print a line and wait. tools/edit.py measures during this time.
+fn measure(name: str) needs { std.sys.Host } {
+    say("memory $name")
+    std.sys.Clock.sleep(std.time.Duration { ns: 300_000_000 })
+}
+
+// Print what the copy must be: turn right count, mirror, the crop, the size, and the quality.
+fn say_copy(original: str, before: slides.edit.Edit, src: slides.view.Extent, b: Bench) needs { std.sys.Host } {
+    let area = slides.crop.area_of(before.crop, src)
+    let (w, h) = slides.edit.result_size(before, src)
+    let mirror: u32 = if before.pose.mirror { 1 } else { 0 }
+    say("copy $original|${b.s.name}|${before.pose.turns} $mirror ${area.x} ${area.y} ${area.w} ${area.h} $w $h ${before.quality}")
+}
+
+// ---------------------------------------------------------------- open and save
+
+fn open(name: str, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    slides.main.open_path("${b.root}\\$name", mut b.shelf, q.jobs, q.done, mut b.media, mut r, mut b.s)
+    spin(500, mut b, q, mut r)
+}
+
+// Open a file and its panel with the key `E`.
+fn edit(name: str, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    open(name, mut b, q, mut r)
+    send(ui.engine.EV_TEXT, 0, 0, 0x65, mut r)
+    spin(150, mut b, q, mut r)
+}
+
+// Save with Ctrl+S. Then the new file must be in the list and on the screen. 0x73 is the letter `s`.
+fn save(original: str, want: str, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    let (before, src, count) = (b.s.edit.clone(), b.s.src, b.s.count)
+    let start = std.perf.now_ns()
+    send(ui.engine.EV_KEY, 1, 0x73, 0, mut r)
+    spin(60, mut b, q, mut r)
+    while b.s.edit.busy || b.s.edit.save { spin(20, mut b, q, mut r) }
+    let ms = (std.perf.now_ns() - start) / 1_000_000
+    spin(400, mut b, q, mut r)
+    let shows = b.s.name == want && !b.s.picture.is_none() && b.s.problem.is_empty() && !b.s.edit.open
+    judge("save as $want in $ms ms", shows && b.s.count == count + 1, mut b)
+    say_copy(original, before, src, b)
+}
+
+// ---------------------------------------------------------------- steps
+
+// Turn, crop and resize with the mouse and the keyboard. `format` is the word on the button.
+fn all_tools(format: str, want: str, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    edit("photo.jpg", mut b, q, mut r)
+    let whole = b.s.src
+    click("turns", "right", "action", mut b, q, mut r)
+    click("turns", "across", "action", mut b, q, mut r)
+    judge("two turns", b.s.edit.pose == slides.orient.Pose { mirror: true, turns: 3 } && b.s.src.w == whole.h, mut b)
+    click("ratios", "4:3", "", mut b, q, mut r)
+    let f = slides.view.frame_of(b.s.cam, b.s.src)
+    let crop = b.s.edit.crop
+    let (x, y) = (f.x + crop.x * b.s.cam.zoom, f.y + crop.y * b.s.cam.zoom)
+    drag(x, y, x + 120.0, y + 60.0, mut b, q, mut r)
+    let now = b.s.edit.crop
+    judge("the corner moves and the shape stays", now.w < crop.w && std.f32.abs(now.w / now.h - crop.w / crop.h) < 0.001, mut b)
+    fill_in("sides", "Width", "900", mut b, q, mut r)
+    click("formats", format, "", mut b, q, mut r)
+    let (w, h) = slides.edit.result_size(b.s.edit, b.s.src)
+    judge("the width decides the height", w == 900 && (h == 675 || h == 1200), mut b)
+    if format == "JPEG" { shoot("tools", b, mut r) }
+    save("photo.jpg", want, mut b, q, mut r)
+}
+
+// A copy at full size with one turn. This needs the most memory.
+fn full_size(format: str, want: str, mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    edit("photo.jpg", mut b, q, mut r)
+    click("turns", "left", "action", mut b, q, mut r)
+    click("formats", format, "", mut b, q, mut r)
+    say("peak save of 24 megapixels as $format")
+    save("photo.jpg", want, mut b, q, mut r)
+    say("peak end")
+}
+
+// Open and close the panel. Nothing changes on the screen and in the folder.
+fn cancel(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    open("photo.jpg", mut b, q, mut r)
+    spin(500, mut b, q, mut r)
+    measure("photo, before the panel")
+    let (cam, src, count) = (b.s.cam, b.s.src, b.s.count)
+    send(ui.engine.EV_TEXT, 0, 0, 0x65, mut r)
+    spin(800, mut b, q, mut r)
+    judge("E opens the panel", b.s.edit.open, mut b)
+    shoot("open", b, mut r)
+    measure("photo, with the panel")
+    click("turns", "right", "action", mut b, q, mut r)
+    spin(200, mut b, q, mut r)
+    send(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0, mut r)
+    spin(800, mut b, q, mut r)
+    judge("Escape closes the panel and changes nothing", !b.s.edit.open && b.s.cam == cam && b.s.src == src && b.s.count == count, mut b)
+    measure("photo, after the panel")
+    // More uses must not need more memory each time.
+    for _ in 0..8 {
+        send(ui.engine.EV_TEXT, 0, 0, 0x65, mut r)
+        spin(60, mut b, q, mut r)
+        click("turns", "right", "action", mut b, q, mut r)
+        send(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0, mut r)
+        spin(60, mut b, q, mut r)
+    }
+    spin(300, mut b, q, mut r)
+    measure("photo, after the panel was open 8 more times")
+}
+
+// The text fields: letters do not count, and a wrong number stops the save.
+fn fields(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    edit("clear.png", mut b, q, mut r)
+    fill_in("percent", "Percent", "5e0", mut b, q, mut r)
+    judge("letters in a field do not count", b.s.edit.open && b.s.edit.percent == 50, mut b)
+    shoot("fields", b, mut r)
+    fill_in("percent", "Percent", "0", mut b, q, mut r)
+    send(ui.engine.EV_KEY, 1, 0x73, 0, mut r)
+    spin(200, mut b, q, mut r)
+    judge("a wrong number stops the save", b.s.edit.open && !slides.edit.problem(b.s.edit, b.s.src).is_empty(), mut b)
+    shoot("wrong", b, mut r)
+    click("ends", "Cancel", "", mut b, q, mut r)
+    judge("the button Cancel closes the panel", !b.s.edit.open, mut b)
+}
+
+// A transparent picture in each format, with a new rectangle and without a new size. So each pixel must be exact.
+fn clear_copies(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    for (format, ending) in [("PNG", "png"), ("BMP", "bmp"), ("WebP", "webp"), ("JPEG", "jpg")] {
+        edit("clear.png", mut b, q, mut r)
+        let f = slides.view.frame_of(b.s.cam, b.s.src)
+        drag(f.x + 40.0, f.y + 30.0, f.x + 200.0, f.y + 150.0, mut b, q, mut r)
+        click("turns", "down", "action", mut b, q, mut r)
+        click("formats", format, "", mut b, q, mut r)
+        save("clear.png", "clear (edited).$ending", mut b, q, mut r)
+    }
+}
+
+// Files that the Windows codecs read. The JPEG copy must keep their photo data.
+fn camera_files(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    for (name, copy) in [("camera.heic", "camera (edited).jpg"), ("camera.tif", "camera (edited 2).jpg"), ("raw.dng", "raw (edited).jpg")] {
+        edit(name, mut b, q, mut r)
+        judge("$name becomes a JPEG", b.s.edit.open && b.s.edit.format == .Jpeg, mut b)
+        fill_in("percent", "Percent", "50", mut b, q, mut r)
+        save(name, copy, mut b, q, mut r)
+    }
+    open("moving.gif", mut b, q, mut r)
+    send(ui.engine.EV_TEXT, 0, 0, 0x65, mut r)
+    spin(200, mut b, q, mut r)
+    judge("the panel does not open for an animation", !b.s.edit.open && b.s.moving, mut b)
+}
+
+// The original is gone at the time of the save. A message comes, the panel stays, and no file appears.
+fn failure(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    edit("lost.png", mut b, q, mut r)
+    let (own, away) = ("${b.root}\\lost.png", "${b.root}\\lost.tmp")
+    let _ = try std.sys.Fs.rename(own, away)
+    say("answer Blood-slides cannot read the original file.")
+    send(ui.engine.EV_KEY, 1, 0x73, 0, mut r)
+    spin(500, mut b, q, mut r)
+    let _ = try std.sys.Fs.rename(away, own)
+    let found = try std.sys.Fs.exists("${b.root}\\lost (edited).png")
+    let made = if found is .Ok(there) { there } else { true }
+    judge("a failure keeps the panel open and makes no file", b.s.edit.open && !b.s.edit.busy && !made, mut b)
+}
+
+// ---------------------------------------------------------------- start
+
+fn steps(mut b: Bench, q: Lines, mut r: ui.app.Runner<ui.app.Main, slides.main.Msg>) needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    cancel(mut b, q, mut r)
+    all_tools("JPEG", "photo (edited).jpg", mut b, q, mut r)
+    all_tools("JPEG", "photo (edited 2).jpg", mut b, q, mut r)
+    all_tools("PNG", "photo (edited).png", mut b, q, mut r)
+    all_tools("BMP", "photo (edited).bmp", mut b, q, mut r)
+    all_tools("WebP", "photo (edited).webp", mut b, q, mut r)
+    full_size("JPEG", "photo (edited 3).jpg", mut b, q, mut r)
+    full_size("PNG", "photo (edited 2).png", mut b, q, mut r)
+    full_size("WebP", "photo (edited 2).webp", mut b, q, mut r)
+    open("photo.jpg", mut b, q, mut r)
+    measure("photo, after all saves")
+    fields(mut b, q, mut r)
+    clear_copies(mut b, q, mut r)
+    camera_files(mut b, q, mut r)
+    failure(mut b, q, mut r)
+}
+
+// Open an empty window, start the threads and run the steps.
+fn run(root: str) -> u64 needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost, slides.native.Native } {
+    let b = Bench { root: root.clone() }
+    let r = ui.app.Runner.open<ui.app.Main, slides.main.Msg>()
+    defer r.close()
+    r.wake_now()
+    let _ = slides.main.turn(mut r, mut b.s)
+    slides.main.sync_stage(r, mut b.s)
+    let _ = slides.native.Win.drop_accept()
+    let q = Lines { jobs: std.sync.Channel.unbounded(), done: std.sync.Channel.unbounded(), orders: std.sync.Channel.unbounded(), thumbs: std.sync.Channel.unbounded() }
+    scope {
+        let helper = fork { slides.neighbors.work(q.jobs, q.done) }
+        let artist = fork { slides.strip.work(q.orders, q.thumbs) }
+        steps(mut b, q, mut r)
+        slides.neighbors.stop(q.jobs)
+        slides.strip.stop(q.orders)
+        helper.join_ok()
+        artist.join_ok()
+    }
+    q.jobs.release()
+    q.done.release()
+    q.orders.release()
+    q.thumbs.release()
+    b.bad
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, slides.native.Native } {
+        let args = std.os.args()
+        if args.is_empty() { return 2 }
+        let bad = run(args[0])
+        say("wrong results: $bad")
+        if bad == 0 { 0 } else { 1 }
+    }
+}

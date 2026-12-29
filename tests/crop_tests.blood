@@ -1,0 +1,87 @@
+// Tests for src/crop.blood: the shapes, the drag of the rectangle, and the whole pixels.
+namespace slides.crop
+
+fn wide_src() -> slides.view.Extent { slides.view.Extent { w: 600.0, h: 400.0 } }
+fn box_at(x: f32, y: f32, w: f32, h: f32) -> slides.view.Frame { slides.view.Frame { x, y, w, h } }
+
+// Compare two rectangles. A small rounding difference does not count.
+fn same(a: slides.view.Frame, b: slides.view.Frame) -> bool {
+    let place = std.f32.abs(a.x - b.x) < 0.01 && std.f32.abs(a.y - b.y) < 0.01
+    place && std.f32.abs(a.w - b.w) < 0.01 && std.f32.abs(a.h - b.h) < 0.01
+}
+
+fn pull(grip: Grip, start: slides.view.Frame, dx: f32, dy: f32, ratio: f32) -> slides.view.Frame {
+    dragged(Drag { grip, start, x: 100.0, y: 100.0 }, 100.0 + dx, 100.0 + dy, wide_src(), ratio)
+}
+
+test "a tall picture gets the tall form of a shape" {
+    let tall = slides.view.Extent { w: 400.0, h: 600.0 }
+    assert ratio_of(.Free, tall) == 0.0 && ratio_of(.Square, tall) == 1.0
+    assert std.f32.abs(ratio_of(.Sixteen, wide_src()) - 1.7778) < 0.001
+    assert std.f32.abs(ratio_of(.Four, tall) - 0.75) < 0.001
+    assert std.f32.abs(ratio_of(.Original, tall) - 0.6667) < 0.001
+}
+
+test "a shape gives the largest rectangle and stays in the picture" {
+    assert same(shaped(whole(wide_src()), wide_src(), 1.0), box_at(100.0, 0.0, 400.0, 400.0))
+    assert same(shaped(box_at(500.0, 0.0, 100.0, 100.0), wide_src(), 1.0), box_at(200.0, 0.0, 400.0, 400.0))
+    assert same(shaped(box_at(5.0, 6.0, 7.0, 8.0), wide_src(), 0.0), box_at(5.0, 6.0, 7.0, 8.0))
+}
+
+test "whole pixels stay in the picture and have at least one pixel" {
+    assert area_of(whole(wide_src()), wide_src()) == Area { x: 0, y: 0, w: 600, h: 400 }
+    assert area_of(box_at(10.4, 10.6, 20.0, 20.0), wide_src()) == Area { x: 10, y: 11, w: 20, h: 20 }
+    assert area_of(box_at(600.0, 400.0, 0.0, 0.0), wide_src()) == Area { x: 599, y: 399, w: 1, h: 1 }
+}
+
+test "the rectangle turns with the picture" {
+    let crop = box_at(10.0, 20.0, 100.0, 50.0)
+    assert same(turned(crop, wide_src(), slides.orient.Pose { turns: 1 }), box_at(330.0, 10.0, 50.0, 100.0))
+    assert same(turned(crop, wide_src(), slides.orient.Pose { mirror: true }), box_at(490.0, 20.0, 100.0, 50.0))
+    assert same(turned(crop, wide_src(), slides.orient.Pose { mirror: true, turns: 2 }), box_at(10.0, 330.0, 100.0, 50.0))
+    assert same(turned(crop, wide_src(), slides.orient.Pose { turns: 4 }), crop)
+}
+
+test "a press finds corners, sides, the inside and the outside" {
+    let crop = box_at(100.0, 100.0, 200.0, 200.0)
+    assert grip_at(crop, wide_src(), 104.0, 97.0, 10.0) == .Edge { across: -1.0, down: -1.0 }
+    assert grip_at(crop, wide_src(), 305.0, 200.0, 10.0) == .Edge { across: 1.0, down: 0.0 }
+    assert grip_at(crop, wide_src(), 200.0, 200.0, 10.0) == .Move
+    assert grip_at(crop, wide_src(), 400.0, 200.0, 10.0) == .Draw
+    // A small rectangle can still move, and a full rectangle lets the user draw a new one.
+    assert grip_at(box_at(100.0, 100.0, 12.0, 12.0), wide_src(), 106.0, 106.0, 10.0) == .Move
+    assert grip_at(whole(wide_src()), wide_src(), 300.0, 200.0, 10.0) == .Draw
+}
+
+test "a drag moves the rectangle and stops at the edge of the picture" {
+    let crop = box_at(100.0, 100.0, 200.0, 200.0)
+    assert same(pull(.Move, crop, 50.0, -20.0, 0.0), box_at(150.0, 80.0, 200.0, 200.0))
+    assert same(pull(.Move, crop, 900.0, 900.0, 0.0), box_at(400.0, 200.0, 200.0, 200.0))
+}
+
+test "a drag moves one side or one corner" {
+    let crop = box_at(100.0, 100.0, 200.0, 200.0)
+    assert same(pull(.Edge { across: -1.0, down: 0.0 }, crop, 50.0, 99.0, 0.0), box_at(150.0, 100.0, 150.0, 200.0))
+    assert same(pull(.Edge { across: 0.0, down: 1.0 }, crop, 99.0, 900.0, 0.0), box_at(100.0, 100.0, 200.0, 300.0))
+    assert same(pull(.Edge { across: 1.0, down: -1.0 }, crop, 10.0, -20.0, 0.0), box_at(100.0, 80.0, 210.0, 220.0))
+    // A side cannot pass the opposite side. A corner can.
+    assert same(pull(.Edge { across: 1.0, down: 0.0 }, crop, -500.0, 0.0, 0.0), box_at(100.0, 100.0, 1.0, 200.0))
+    assert same(pull(.Edge { across: 1.0, down: 1.0 }, crop, -250.0, 0.0, 0.0), box_at(50.0, 100.0, 50.0, 200.0))
+}
+
+test "a drag keeps a fixed shape, also at the edge of the picture" {
+    let crop = box_at(100.0, 100.0, 200.0, 200.0)
+    assert same(pull(.Edge { across: 1.0, down: 1.0 }, crop, 50.0, 0.0, 1.0), box_at(100.0, 100.0, 250.0, 250.0))
+    assert same(pull(.Edge { across: 1.0, down: 1.0 }, crop, 900.0, 0.0, 1.0), box_at(100.0, 100.0, 300.0, 300.0))
+    assert same(pull(.Edge { across: 1.0, down: 0.0 }, crop, 50.0, 0.0, 1.0), box_at(100.0, 75.0, 250.0, 250.0))
+    assert same(pull(.Edge { across: 0.0, down: 1.0 }, crop, 0.0, 50.0, 2.0), box_at(0.0, 100.0, 400.0, 200.0))
+}
+
+test "a drag draws a new rectangle, and a click does not" {
+    let old = box_at(300.0, 300.0, 50.0, 50.0)
+    let now = pull(.Draw, old, -40.0, 60.0, 0.0)
+    assert same(now, box_at(60.0, 100.0, 40.0, 60.0))
+    let d = Drag { grip: .Draw, start: old, x: 100.0, y: 100.0 }
+    assert same(finished(d, now, 6.0), now)
+    assert same(finished(d, pull(.Draw, old, 2.0, 60.0, 0.0), 6.0), old)
+}

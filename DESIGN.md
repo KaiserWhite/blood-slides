@@ -13,7 +13,10 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - Icons: lines on a grid of 24 x 24 units, 2 units wide, with round ends. `src/icons.blood` draws them.
 - Open button: a circle of 72 units in the middle of a window without a picture. Its color is the hover color of the controls, and its icon has 32 units. It stays visible. A message shows 20 units above it.
 - App icon: a glass slide with a drop of blood. `tools/make_icon.py` draws it.
-- The controls show no text and no tooltips. Each button has a name for screen readers.
+- The controls show no text and no tooltips. Each button has a name for screen readers. Only the edit panel has words and numbers.
+- Edit panel: 272 units wide, at the right side, in the plate color with a radius of 10. The space inside is 16 units, and 10 units separate the rows. Buttons and fields are 30 units high with a radius of 6. The text has 12 points.
+- A chosen button of the panel is red. "Save copy" is not red, because the accent is for chosen items only.
+- Crop rectangle: white lines, a thick mark at each corner, and thin lines at each third. The removed parts are dark, `rgb(10, 10, 12)` at 66%.
 - Font: the Windows UI font. Numbers use tabular digits.
 
 ## Memory rules
@@ -25,7 +28,8 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - Load only the visible thumbnails and 4 more on each side. Keep at most 64 thumbnails. `pkg/ui` allows 256 images.
 - Start the thread of the film strip when the strip shows for the first time.
 - Load library code and data only in library mode.
-- Do not draw text in the plain picture view or in an empty window. The first text costs about 49 MB.
+- Do not draw text in the plain picture view or in an empty window. The first text costs about 49 MB. `pkg/ui` keeps this memory until the program ends, also after the edit panel closes.
+- The edit panel uses the photo on the screen for its preview. It loads the full picture only for a save and releases it after the save.
 
 ## Viewing rules
 - A picture opens fitted to the window. A small picture stays at 100% and does not grow.
@@ -33,7 +37,7 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - The smallest zoom is the fitted size. The picture then follows the window size again.
 - A GIF repeats without end. An animated WebP repeats as the file says, and then its last frame stays.
 - A frame time of 10 ms or less becomes 100 ms, as in web browsers.
-- F11 switches full screen. Escape closes the program.
+- F11 switches full screen. Escape closes the program. When the edit panel is open, Escape closes only the panel.
 - Left and Right show the previous and the next file. Home and End show the first and the last file. The list wraps at both ends.
 - The list has the order of File Explorer: symbols, numbers by value, letters. Accents and capital letters do not change the place. Hidden files, folders and other files are not in the list.
 - The open file is always in the list, also when it is damaged or missing.
@@ -43,7 +47,7 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - The window title shows the file name and the position: `img2.jpg (2 of 7)`.
 - The program does not play videos. The list skips them. A video that the user opens shows the message for an unsupported file.
 - A pointer movement shows the toolbar and the film strip. They hide after 2.5 seconds without movement. They stay while the pointer is on them and while the user drags the picture.
-- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen, open, copy, move, delete. An empty space of 12 units separates the delete button. A window that is too narrow for all buttons hides the last three.
+- The toolbar has these buttons: previous, next, fit, 100%, turn left, turn right, full screen, open, edit, copy, move, delete. The edit button is gray when the panel cannot open. An empty space of 12 units separates the delete button. A window that is too narrow for all buttons hides the last three.
 - The film strip shows the files around the open file. A click opens a file. The wheel over the strip scrolls it and does not zoom. When another file opens, the strip moves to it.
 - `F` keeps the film strip visible. `F` again lets it hide. A folder with one file has no strip.
 - A dropped file replaces the current file, and its folder becomes the list. The view starts fitted again. With many files, the program opens the first one.
@@ -59,6 +63,18 @@ The app is the microscope: the picture is the specimen, and the app stays out of
 - An action applies only to the file on the screen. A held Delete key deletes one file only. The window ignores new actions while Windows asks a question. It ignores all keys and clicks while a dialog for a folder or a file is open.
 - The folder dialog starts at the last chosen folder until the program ends.
 - Load the code for these actions at the first use.
+
+## Edit rules
+- The original file never changes. A save always makes a new file next to it, with the first free name: `photo (edited).jpg`, `photo (edited 2).jpg`.
+- The panel opens for a still picture only. While it is open, the other keys, the toolbar and the film strip do not work.
+- The order is always: turn, crop, resize. The crop and the size move with a later turn.
+- The turn of the view is the first turn of the copy.
+- The panel shows the size of the result before the save. A number that is not legal shows a message and stops the save.
+- The first format is the format of the original. A file that the program cannot write becomes a JPEG. The first quality is 90.
+- A JPEG copy keeps the photo data and the RGB color profile. Its orientation is 1.
+- Transparent parts become white in JPEG and BMP. PNG and WebP keep them.
+- A failure shows a message, keeps the panel open and leaves no file.
+- After a save, the new file is in the list and on the screen.
 
 ## Transparency
 - Mix transparent pixels with the stage color before the upload. Use the stored sRGB values, as web browsers do. `pkg/ui` mixes in linear light, which makes soft edges too bright.
@@ -103,6 +119,22 @@ Folder with 300 photos and one GIF. Measure again with `node tools/controls.mjs 
 | The same scroll 3 more times | 139.1 MB |
 
 A still picture with hidden controls uses 16 ms of processor time in 20 seconds. The window wakes about every 2 seconds. `pkg/ui` sets this limit.
+
+### Edit panel
+Version 0.2.0, 6000 x 4000 JPEG with an EXIF turn. Measure again with `uvx --with pillow python tools/edit.py`.
+
+| Case | Private bytes |
+|---|---|
+| Before the panel | 120 MB |
+| Panel open | 166 MB |
+| Panel closed | 187 MB |
+| Panel closed after 8 more uses | 186 MB |
+| Largest value in a save with a turn, JPEG | 288 MB |
+| The same, PNG | 380 MB |
+| The same, WebP | 461 MB |
+| Photo on the screen after 8 saves | 180 MB |
+
+About 49 MB of the difference after the panel is the text. The program releases the full picture after each save.
 
 ### Steps through a folder
 Measure again with `node tools/browse.mjs steps <file> <count>`. The time starts at the Right key. It ends when the program gives the new picture to Windows.

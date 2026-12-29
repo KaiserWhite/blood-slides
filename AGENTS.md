@@ -25,6 +25,10 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 - `src/strip.blood`: the film strip, its thumbnails and its thread.
 - `src/neighbors.blood`: picture headers, decoding, and the second thread that decodes the two neighbors.
 - `src/actions.blood`: open, delete, copy, move and clipboard. It has the same namespace as `src/main.blood`. `win/files.c` calls the Windows shell.
+- `src/tools.blood`: the edit panel: its drawing, its messages, and the start of a save. It has the same namespace as `src/main.blood`.
+- `src/edit.blood`: the settings of the panel, the size of the result and the name of the copy. `src/crop.blood`: the crop math.
+- `src/export.blood`: makes the copy on its own thread. `src/exif.blood`: the photo data of a JPEG copy.
+- `tools/edit.py`: builds and runs `tests/edit_check.blood`. It checks the edit panel in the real window, compares the copies with Pillow and measures memory. Run it with `uvx --with pillow python tools/edit.py`.
 - `src/mix.blood`: mixes transparent pixels with the stage color. It also has the stage color.
 - `tests/files_check.blood`: checks the file actions in the real window. It puts its own small files in the Recycle Bin. Its first lines show the command.
 - `tools/open.py`: builds and runs `tests/open_check.blood`, and answers its dialogs. It checks the open button, `Ctrl+O`, the file dialog and the icon in the real window. Run it with `uvx python tools/open.py`.
@@ -34,8 +38,8 @@ Blood needs these settings. `tools/blood.mjs` sets them, so run Blood as `node t
 - `tools/browse.mjs`: builds and runs `tests/browse_check.blood`. It checks keys, orientation, step time and memory in the real window.
 - `tools/controls.mjs`: builds and runs `tests/controls_check.blood`. It checks the buttons, the film strip, memory and processor time in the real window.
 - `src/native.blood`: the bridge to the C code in `win/`. `win/native.h` describes each C function.
-- `win/wic.c`: Windows picture codecs. `win/thumb.c`: Windows thumbnails. `win/drop.c`: drag and drop, and the block on keys during a file action or a dialog. `win/files.c`: file actions, and the dialog for a folder or a file.
-- The second thread and the thread of the film strip can call only the functions in the `Codec` group of `src/native.blood`. These C functions must not use shared data.
+- `win/wic.c`: Windows picture codecs. `win/exif.c`: photo data of HEIC, RAW and TIFF. `win/wic.h`: what these two files share. `win/thumb.c`: Windows thumbnails. `win/drop.c`: drag and drop, and the block on keys during a file action or a dialog. `win/files.c`: file actions, and the dialog for a folder or a file.
+- The second thread, the thread of the film strip and the thread of a save can call only the functions in the `Codec` group of `src/native.blood`. These C functions must not use shared data.
 - A new C function needs a line in `win/native.h` and in `src/native.blood`. A new C file needs a line in `package.blood`.
 
 ## Rules

@@ -1,0 +1,135 @@
+// Photo data of a JPEG copy: take the EXIF data and the color profile from a JPEG file, and put them in a new one.
+// A photo from a camera that is not a JPEG first becomes a very small JPEG with the same data (win/exif.c).
+// Every function here is pure. No function reads past the data.
+// Related: src/orient.blood reads the parts of a JPEG. src/export.blood calls this file. tests/exif_tests.blood tests it.
+namespace slides.exif
+
+// ---------------------------------------------------------------- numbers
+
+// Write a number of `size` bytes at `at`. Do nothing when the data ends before the number.
+fn put_number(mut data: [u8], at: u64, size: u64, little: bool, value: u64) {
+    if at > data.len() || size > data.len() - at { return }
+    for i in 0..size {
+        let shift = 8 * (if little { i } else { size - 1 - i })
+        data[at + i] = ((value >> shift) & 255).to_u8()
+    }
+}
+
+// Write zeros. The range stops at the end of the data.
+fn clear(mut data: [u8], at: u64, count: u64) {
+    if at >= data.len() { return }
+    for i in at..at + std.num.min(count, data.len() - at) { data[i] = 0 }
+}
+
+// ---------------------------------------------------------------- EXIF tables
+
+// An EXIF block has tables. A table is a count in 2 bytes, entries of 12 bytes, and the place of the next table.
+// An entry has a tag (2 bytes), a type (2), a count (4) and a value (4). Type 3 has 16 bits, and type 4 has 32 bits.
+const TAG_TURN: u64 = 0x0112
+const TAG_DETAILS: u64 = 0x8769
+const TAG_WIDTH: u64 = 0xA002
+const TAG_HEIGHT: u64 = 0xA003
+const TAG_SMALL_AT: u64 = 0x0201
+const TAG_SMALL_SIZE: u64 = 0x0202
+
+// Find the entry with this tag. The loop stops at the end of the data.
+fn entry_at(tiff: [u8], table: u64, tag: u64, little: bool) -> Option<u64> {
+    let count = slides.orient.number_at(tiff, table, 2, little)
+    for i in 0..count {
+        let at = table + 2 + i * 12
+        if at + 12 > tiff.len() { return .None }
+        if slides.orient.number_at(tiff, at, 2, little) == tag { return .Some(at) }
+    }
+    .None
+}
+
+// Read the value of an entry, or give 0 when the table does not have the tag.
+fn value_in(tiff: [u8], table: u64, tag: u64, little: bool) -> u64 {
+    let .Some(at) = entry_at(tiff, table, tag, little) else { return 0 }
+    let size: u64 = if slides.orient.number_at(tiff, at + 2, 2, little) == 3 { 2 } else { 4 }
+    slides.orient.number_at(tiff, at + 8, size, little)
+}
+
+// Change the value of an entry. A table without the tag stays as it is.
+fn change(mut tiff: [u8], table: u64, tag: u64, little: bool, value: u64) {
+    let .Some(at) = entry_at(tiff, table, tag, little) else { return }
+    let size: u64 = if slides.orient.number_at(tiff, at + 2, 2, little) == 3 { 2 } else { 4 }
+    clear(mut tiff, at + 8, 4)
+    put_number(mut tiff, at + 8, size, little, value)
+}
+
+// Remove the small preview picture. It shows the photo before the crop, and File Explorer would show it.
+// The second table describes it. The zeros also remove its pixels.
+fn drop_preview(mut tiff: [u8], table: u64, little: bool) {
+    let link = table + 2 + slides.orient.number_at(tiff, table, 2, little) * 12
+    let second = slides.orient.number_at(tiff, link, 4, little)
+    if second == 0 { return }
+    let from = value_in(tiff, second, TAG_SMALL_AT, little)
+    let size = value_in(tiff, second, TAG_SMALL_SIZE, little)
+    if from >= 8 { clear(mut tiff, from, size) }
+    put_number(mut tiff, link, 4, little, 0)
+}
+
+// Make an EXIF block correct for the copy: upright, with the new size and without the preview picture.
+// All other data stays at its place.
+pub fn correct(mut tiff: [u8], w: u32, h: u32) {
+    let little = slides.orient.has_bytes(tiff, 0, [0x49, 0x49, 42, 0])
+    if !little && !slides.orient.has_bytes(tiff, 0, [0x4D, 0x4D, 0, 42]) { return }
+    let table = slides.orient.number_at(tiff, 4, 4, little)
+    change(mut tiff, table, TAG_TURN, little, 1)
+    let details = value_in(tiff, table, TAG_DETAILS, little)
+    if details != 0 {
+        change(mut tiff, details, TAG_WIDTH, little, w.to_u64())
+        change(mut tiff, details, TAG_HEIGHT, little, h.to_u64())
+    }
+    drop_preview(mut tiff, table, little)
+}
+
+// ---------------------------------------------------------------- parts of a JPEG
+
+// "Exif" and two zeros. An EXIF part starts with these bytes.
+const EXIF_START: [u8; 6] = [0x45, 0x78, 0x69, 0x66, 0, 0]
+// "ICC_PROFILE" and a zero. A color profile can have many parts. Two bytes with the part number and the count follow.
+const COLOR_START: [u8; 12] = [0x49, 0x43, 0x43, 0x5F, 0x50, 0x52, 0x4F, 0x46, 0x49, 0x4C, 0x45, 0]
+
+// Report whether a color profile is for red, green and blue. The new file has these colors.
+// A profile for print colors (CMYK) or for gray would be wrong. Byte 16 of the profile starts the name of the colors.
+fn is_rgb(first: [u8]) -> bool { slides.orient.has_bytes(first, 14 + 16, [0x52, 0x47, 0x42, 0x20]) }
+
+// Copy one part, together with its marker and its length.
+fn push_part(data: [u8], from: u64, to: u64, mut out: Vec<u8>) { for i in from - 4..to { out.push(data[i]) } }
+
+// Collect the EXIF part and the color profile of a JPEG file. `w` and `h` are the size of the copy.
+// The result is empty when the file has none, or when it is not a JPEG.
+pub fn parts_of(data: [u8], w: u32, h: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if !slides.orient.has_bytes(data, 0, [0xFF, 0xD8]) { return out }
+    let at: u64 = 2
+    let rgb = false
+    while slides.orient.part_at(data, at) is .Some(part) {
+        let body = data[part.from..part.to]
+        if part.kind == 0xE1 && slides.orient.has_bytes(body, 0, EXIF_START) {
+            let start = out.len() + 4 + 6
+            push_part(data, part.from, part.to, mut out)
+            correct(mut out.slice_mut(start, out.len()), w, h)
+        }
+        if part.kind == 0xE2 && slides.orient.has_bytes(body, 0, COLOR_START) {
+            rgb = rgb || is_rgb(body)
+            if rgb { push_part(data, part.from, part.to, mut out) }
+        }
+        at = part.to
+    }
+    out
+}
+
+// Put parts into a new JPEG file. They go behind the first part (E0), which must stay first.
+pub fn with_parts(move jpeg: Vec<u8>, parts: [u8]) -> Vec<u8> {
+    if parts.len() == 0 { return jpeg }
+    let place: u64 = 2
+    if slides.orient.part_at(jpeg, 2) is .Some(first) && first.kind == 0xE0 { place = first.to }
+    let out: Vec<u8> = Vec.with_capacity(jpeg.len() + parts.len())
+    for i in 0..place { out.push(jpeg[i]) }
+    for b in parts { out.push(b) }
+    for i in place..jpeg.len() { out.push(jpeg[i]) }
+    out
+}

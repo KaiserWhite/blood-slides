@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.0 (2026-12-29)
+Purpose: make a small change to a picture without a different program, and never risk the original.
+
+### Added
+- Edit panel (`src/tools.blood`, `src/edit.blood`). Purpose: turn, flip, crop and resize a picture, and choose the format. The key `E` and a toolbar button open it for a still picture. Escape closes it and changes nothing.
+- Crop with the mouse (`src/crop.blood`). The shapes are free, original, 1:1, 4:3 and 16:9.
+- Save a copy (`src/export.blood`). The copy is a new file next to the original. The new file then shows in the window and in the list.
+- Photo data in JPEG copies (`src/exif.blood`, `win/exif.c`). Purpose: a copy keeps the camera, the time, the exposure, the place and the color profile. The orientation becomes 1 and the size becomes the new size. The old preview picture is removed, because it shows the picture before the edit.
+- `tests/edit_check.blood` and `tools/edit.py`. Purpose: use the panel in the real window, and compare each copy with the result of Pillow. `npm test` does not run them.
+
+### Changed
+- The program turns the pixels on the screen by a pose, which can also flip them. Before, it knew only the four turns.
+- A held Escape key counts one time. Purpose: the key press that closes the panel must not also close the program.
+
+### Decisions
+- The preview uses the photo that is already on the screen. The full picture loads only during a save.
+- A save runs on its own thread. Purpose: the window still moves and draws. The thread exists only during the save.
+- Windows creates the new file only when its name is free. So the program cannot replace a file, also when a different program makes the same name at the same time. After a failure, the program removes the incomplete file.
+- The crop runs before the turn in memory. The result is the same, and the turn needs less memory.
+- A copy of `photo (edited).jpg` gets the name `photo (edited 2).jpg`, not `photo (edited) (edited).jpg`.
+- A color profile for gray or CMYK pictures does not go to the copy, because the copy always has RGB pixels.
+
+### Measured
+- 24 megapixel photo: 120 MB private bytes before the panel, 166 MB with the panel, 187 MB after the panel closes. 8 more uses do not increase it.
+- Save of 24 megapixels with a turn: at most 288 MB as JPEG, 380 MB as PNG, 461 MB as WebP. The save needs 0.3, 1.1 and 0.7 seconds.
+- All PNG, BMP and WebP copies without a new size have a difference of 0. The JPEG copies lose no more detail than those of Pillow at the same quality.
+- Program file: 3.5 MB (3.1 MB before).
+
+### Known limits
+- The panel shows the size of the result in pixels. It does not calculate the size of the file.
+- PNG, BMP and WebP copies have no photo data and no color profile. A photo with a wide color profile can show paler colors in these formats.
+- A JPEG copy is encoded again, so it loses a little detail.
+- WebP copies have no loss, so their files are large.
+
 ## 0.1.1 (2026-12-29)
 Purpose: open a picture with the mouse when the window is empty, and give the program its own icon.
 

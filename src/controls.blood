@@ -30,9 +30,9 @@ pub const BUTTON: f32 = 36.0
 pub const BUTTON_GAP: f32 = 4.0
 pub const DOCK_PAD: f32 = 6.0
 pub const DOCK_H: f32 = 48.0
-// The toolbar has 7 buttons for the view and the open button, then 3 for the file: copy, move, delete.
+// The toolbar has 7 buttons for the view, the open button and the edit button, then 3 for the file: copy, move, delete.
 // `APART` is an empty space before the delete button. It has a gap on both sides.
-const FIRST_BUTTONS: f32 = 8.0
+const FIRST_BUTTONS: f32 = 9.0
 const FILE_BUTTONS: f32 = 3.0
 pub const APART: f32 = 12.0
 // The round open button in the middle of a window without a picture, and its icon.

@@ -76,6 +76,25 @@ pub fn full(mut c: ui.canvas.Ctx, p: Pen) {
     path(mut c, p, [3.5, 20.5, 10.0, 14.0])
 }
 
+// Two corners that cross: the sign for crop. It opens the edit panel.
+pub fn edit(mut c: ui.canvas.Ctx, p: Pen) {
+    path(mut c, p, [6.0, 2.0, 6.0, 18.0, 22.0, 18.0])
+    path(mut c, p, [2.0, 6.0, 18.0, 6.0, 18.0, 22.0])
+}
+
+// Two triangles that look at each other across a line. `flip_down` has the same sign, turned.
+pub fn flip_across(mut c: ui.canvas.Ctx, p: Pen) {
+    path(mut c, p, [12.0, 3.0, 12.0, 21.0])
+    path(mut c, p, [8.0, 7.0, 8.0, 17.0, 2.5, 17.0, 8.0, 7.0])
+    path(mut c, p, [16.0, 7.0, 16.0, 17.0, 21.5, 17.0, 16.0, 7.0])
+}
+
+pub fn flip_down(mut c: ui.canvas.Ctx, p: Pen) {
+    path(mut c, p, [3.0, 12.0, 21.0, 12.0])
+    path(mut c, p, [7.0, 8.0, 17.0, 8.0, 17.0, 2.5, 7.0, 8.0])
+    path(mut c, p, [7.0, 16.0, 17.0, 16.0, 17.0, 21.5, 7.0, 16.0])
+}
+
 // A folder. `copy_to` and `move_to` draw a sign inside it.
 fn folder(mut c: ui.canvas.Ctx, p: Pen) {
     path(mut c, p, [2.5, 20.0, 2.5, 4.0, 8.5, 4.0, 11.0, 7.0, 21.5, 7.0, 21.5, 20.0, 2.5, 20.0])

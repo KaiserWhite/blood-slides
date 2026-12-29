@@ -1,0 +1,107 @@
+// Tests for src/tools.blood: when the panel opens and closes, and the mouse drag on the crop rectangle.
+// The last tests run the real layout without a window.
+namespace slides.main
+
+// A window with a photo of 6000 x 4000 pixels.
+fn with_photo() -> State {
+    let s = State { stage: wide(), src: slides.view.Extent { w: 6000.0, h: 4000.0 }, count: 1, name: "a.jpg", picture: ui.ImageId { raw: 1 } }
+    place_picture(mut s)
+    s
+}
+
+fn opened() -> State {
+    let s = with_photo()
+    do_change(mut s, .Open)
+    s
+}
+
+test "the panel opens for a still picture only" {
+    assert opened().edit.open
+    let movie = with_photo()
+    movie.moving = true
+    do_change(mut movie, .Open)
+    assert !movie.edit.open
+    let empty = State { stage: wide() }
+    do_change(mut empty, .Open)
+    assert !empty.edit.open
+    let leaving = with_photo()
+    leaving.count = 2
+    leaving.want = 1
+    do_change(mut leaving, .Open)
+    assert !leaving.edit.open
+}
+
+test "a cancel gives back the picture as it was" {
+    let s = with_photo()
+    change_look(mut s, .Turn { count: 1 })
+    let (src, cam) = (s.src, s.cam)
+    do_change(mut s, .Open)
+    assert s.cam != cam && shown_pose(s) == slides.orient.Pose { turns: 1 }
+    do_change(mut s, .Turn { step: slides.orient.Pose { turns: 1 } })
+    assert s.src == slides.view.Extent { w: 6000.0, h: 4000.0 }
+    do_change(mut s, .Close)
+    assert !s.edit.open && s.src == src && s.cam == cam && s.turns == 1 && shown_pose(s) == slides.orient.Pose { turns: 1 }
+}
+
+test "the picture has space around it and does not go below the panel" {
+    let s = opened()
+    let f = slides.view.frame_of(s.cam, s.src)
+    assert f.x >= TOOLS_ROOM - 0.1 && f.y >= TOOLS_ROOM - 0.1
+    assert f.x + f.w <= s.stage.w - TOOLS_W - slides.controls.EDGE - TOOLS_ROOM + 0.1
+}
+
+test "a drag from the corner crops the picture" {
+    let s = opened()
+    let f = slides.view.frame_of(s.cam, s.src)
+    do_change(mut s, .Grab { x: f.x + 2.0, y: f.y + 2.0 })
+    do_change(mut s, .Pull { x: f.x + 2.0 + f.w / 2.0, y: f.y + 2.0 + f.h / 4.0 })
+    do_change(mut s, .Drop)
+    assert s.edit.drag.is_none()
+    assert slides.crop.area_of(s.edit.crop, s.src) == slides.crop.Area { x: 3000, y: 1000, w: 3000, h: 3000 }
+}
+
+test "a click on the picture does not crop it" {
+    let s = opened()
+    do_change(mut s, .Grab { x: 300.0, y: 300.0 })
+    do_change(mut s, .Drop)
+    assert s.edit.crop == slides.crop.whole(s.src)
+}
+
+test "a save starts only with legal numbers, and the panel then waits" {
+    let s = opened()
+    do_change(mut s, .Type { field: .Width, number: .None })
+    do_change(mut s, .Save)
+    assert !s.edit.save
+    do_change(mut s, .Type { field: .Width, number: .Some(300) })
+    do_change(mut s, .Save)
+    assert s.edit.save
+    s.edit.busy = true
+    do_change(mut s, .Close)
+    do_change(mut s, .Turn { step: slides.orient.Pose { turns: 1 } })
+    assert s.edit.open && s.edit.pose == slides.orient.Pose {}
+}
+
+// Draw a state and return the box of a part of the window, or a box of size -1.
+fn part_of(s: State, a: str, b: str) -> ui.Rect {
+    let scene = ui.Scene.new<Msg>(s.stage.w, s.stage.h)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}) { s, mut v => draw(s, mut v) }
+    scene.rect_of(ui.key("window").child(a).child(b)) ?? ui.Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
+}
+
+test "the panel is at the right side and replaces the controls" {
+    let s = opened()
+    s.desk.shown = true
+    let card = part_of(s, "tools", "card")
+    assert std.f32.abs(card.x + card.w - (s.stage.w - slides.controls.EDGE)) < 0.1 && std.f32.abs(card.w - TOOLS_W) < 0.1
+    assert card.h > 300.0 && card.h < 600.0
+    assert part_of(s, "panel", "dock").w < 0.0
+}
+
+test "a low window does not cut the panel" {
+    let s = opened()
+    s.stage = slides.view.Stage { w: 900.0, h: 300.0, scale: 1.0 }
+    place_picture(mut s)
+    let card = part_of(s, "tools", "card")
+    assert card.y >= 0.0 && card.y + card.h <= 300.0
+}
