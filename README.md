@@ -69,6 +69,7 @@ The copy is a new file next to the original: `photo (edited).jpg`, then `photo (
 A JPEG copy keeps the camera data, the place and the color profile. PNG and WebP copies keep the color profile only. A BMP copy keeps neither.
 JPEG and BMP cannot be transparent, so transparent parts become white.
 
+## See it in action
 <img width="1948" height="1223" alt="Screenshot 2027-01-01 220946" src="https://github.com/user-attachments/assets/fe1734eb-2050-4d1e-830b-5c0886ea2cca" />
 <img width="1615" height="1068" alt="Screenshot 2027-01-01 220933" src="https://github.com/user-attachments/assets/eb29bf65-200c-424e-9130-e1fc1ed888f7" />
 <img width="1282" height="832" alt="Screenshot 2027-01-01 220640" src="https://github.com/user-attachments/assets/2fe4764d-d423-4af2-aede-1407aeed016b" />
